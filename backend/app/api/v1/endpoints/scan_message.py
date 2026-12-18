@@ -1,0 +1,103 @@
+"""Authenticated privacy-preserving message inspection endpoint."""
+
+import logging
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Request
+
+from app.core.audit import record_security_audit
+from app.core.dependencies import require_permission_or_demo, resolve_storage_owner_id
+from app.core.errors import InternalInspectionException, ScamShieldException
+from app.core.scan_rate_limit import require_scan_rate_limit
+from app.schemas.auth import AuthenticatedPrincipal
+from app.schemas.enums import AuditEventType, Permission, TargetType
+from app.schemas.message_scan import MessageScanRequest, MessageScanResponse
+from app.services.inspection_orchestrator import InspectionOrchestrator
+from app.services.unified_analysis.risk_engine import RiskEngine
+from app.db.repository import ScanRepository
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/scan", tags=["Inspection"])
+
+
+@router.post("/message", response_model=MessageScanResponse)
+async def scan_message(
+    payload: MessageScanRequest,
+    request: Request,
+    principal: Optional[AuthenticatedPrincipal] = Depends(require_permission_or_demo(Permission.SCAN_EXECUTE)),
+    _rate_limit: None = Depends(require_scan_rate_limit),
+) -> MessageScanResponse:
+    """Inspect message text in memory and return only a masked preview."""
+    try:
+        response = await InspectionOrchestrator().scan_message(payload)
+    except ScamShieldException:
+        raise
+    except Exception as exc:
+        logger.error("Message scan failed: %s", type(exc).__name__)
+        raise InternalInspectionException() from None
+
+    owner_user_id = resolve_storage_owner_id(principal)
+    risk_band_enum = RiskEngine.classify_risk_band(response.risk_score)
+    risk_band = risk_band_enum.value if risk_band_enum is not None else None
+    reasoning_summary = RiskEngine.summarize_findings(response.findings, response.risk_score)
+    ml_status = (response.ml_analysis.evaluation_metadata or {}).get("status")
+    nlp_status = "ANALYZED" if response.findings else ("NO_KNOWN_INDICATORS" if response.risk_score is not None else "ERROR")
+    evidence_status = {
+        "message_nlp": nlp_status,
+        "message_ml": str(ml_status or "NOT_CONFIGURED"),
+    }
+
+    database = getattr(request.app.state, "database", None)
+    if database is not None:
+        try:
+            await ScanRepository(database).save_completed_scan(
+                scan_id=response.scan_id,
+                owner_user_id=owner_user_id,
+                target_type=TargetType.MESSAGE,
+                target_preview=response.message_preview,
+                canonical_target=None,
+                verdict=response.verdict,
+                risk_score=response.risk_score,
+                risk_band=risk_band,
+                confidence_level=response.confidence_level.value,
+                detected_language=response.detected_language,
+                execution_time_ms=response.execution_time_ms,
+                findings=response.findings,
+                provider_reports=[],
+                message_analysis={
+                    "status": ml_status or nlp_status,
+                    "mixed_script": response.detected_language == "MIXED",
+                    "threat_score": response.risk_score,
+                },
+                reasoning_summary=reasoning_summary,
+                evidence_status=evidence_status,
+            )
+        except Exception as exc:
+            logger.warning("Message scan persistence failed: %s", type(exc).__name__)
+
+    audit_details = {
+        "scan_id": response.scan_id,
+        "target_type": "MESSAGE",
+        "verdict": response.verdict.value,
+        "execution_time_ms": response.execution_time_ms,
+    }
+    record_security_audit(
+        event_type=AuditEventType.SCAN_EXECUTED,
+        action="scan_message_completed",
+        actor_user_id=principal.user_id if principal else None,
+        actor_role=principal.role if principal else None,
+        details=audit_details,
+        ip_address=request.client.host if request.client else None,
+    )
+    if database is not None:
+        try:
+            await ScanRepository(database).record_audit_event(
+                owner_user_id=principal.user_id if principal else None,
+                event_type=AuditEventType.SCAN_EXECUTED.value,
+                action="scan_message_completed",
+                details=audit_details,
+                ip_address=request.client.host if request.client else None,
+            )
+        except Exception as exc:
+            logger.warning("Message audit persistence failed: %s", type(exc).__name__)
+    return response

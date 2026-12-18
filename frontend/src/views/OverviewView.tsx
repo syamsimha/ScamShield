@@ -1,0 +1,202 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { ArrowRight, Cpu, Database, Network, RefreshCw, ServerOff } from 'lucide-react';
+import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge } from '../components/common';
+import { fetchHealth, getApiBaseUrl } from '../api/scanService';
+import { HealthResponse, ScanServiceError } from '../types/scan';
+
+export interface OverviewViewProps {
+  onNavigateToScanner: () => void;
+}
+
+export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner }) => {
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadHealth = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const data = await fetchHealth();
+      setHealth(data);
+    } catch (err: unknown) {
+      setHealth(null);
+      if (err instanceof ScanServiceError) {
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to reach backend health endpoint.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHealth();
+  }, [loadHealth]);
+
+  const configuredProviders = health
+    ? Object.values(health.providers || {}).filter((status) => status !== 'UNCONFIGURED').length
+    : 0;
+  const totalProviders = health ? Object.keys(health.providers || {}).length : 3;
+
+  return (
+    <div className="space-y-6">
+      {/* Top Section Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-content-primary tracking-tight">
+            System Overview & Threat Posture
+          </h1>
+          <p className="text-xs text-content-muted mt-1">
+            High-level operational status and core detection engine telemetry.
+          </p>
+        </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          isLoading={isLoading}
+          leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+          onClick={loadHealth}
+        >
+          Refresh Status
+        </Button>
+      </div>
+
+      {/* Honest Backend Connectivity Notice when offline */}
+      {error && (
+        <Card variant="default" className="border-status-warning-border bg-status-warning-bg/20">
+          <CardContent className="p-4 flex items-start gap-3">
+            <ServerOff className="w-5 h-5 text-status-warning shrink-0 mt-0.5" />
+            <div className="space-y-1 flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-content-primary">
+                  Backend API Gateway Offline
+                </h2>
+                <Badge variant="warning" size="sm">Offline</Badge>
+              </div>
+              <p className="text-xs text-content-secondary">{error}</p>
+              <p className="text-[11px] font-mono text-content-muted break-all">
+                Target: {getApiBaseUrl()}/health
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Honest Empty State / Getting Started Hero */}
+      <Card variant="default">
+        <CardHeader
+          action={
+            <Badge
+              variant={health ? 'success' : error ? 'warning' : 'neutral'}
+              size="sm"
+              dot
+            >
+              {health ? `${health.status} v${health.version}` : error ? 'Gateway Offline' : 'Checking...'}
+            </Badge>
+          }
+        >
+          <CardTitle>Inspection Pipeline Ready</CardTitle>
+          <CardDescription>
+            ScamShield AI is open directly in demo mode. Run real-time URL or multilingual message investigations below.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="rounded-lg p-5 bg-surface-subtle border border-border-subtle flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-content-primary">
+                Launch Threat Investigation
+              </h2>
+              <p className="text-xs text-content-muted max-w-xl">
+                Open the Threat Scanner to evaluate a suspicious website link, SMS alert, or WhatsApp message in English, Telugu script, or transliterated Telugish.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="md"
+              rightIcon={<ArrowRight className="w-4 h-4" />}
+              onClick={onNavigateToScanner}
+            >
+              Open Threat Scanner
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Structural Engine Status Grid (Honest live telemetry from /health) */}
+      <div>
+        <h2 className="text-xs font-mono font-medium text-content-muted uppercase tracking-wider mb-3">
+          Architecture Modules Status
+        </h2>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Card variant="subtle">
+            <CardContent className="p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-content-primary text-xs font-medium">
+                  <Network className="w-4 h-4 text-brand" />
+                  <span>Threat Intelligence</span>
+                </div>
+                <Badge
+                  variant={!health ? 'neutral' : configuredProviders > 0 ? 'info' : 'warning'}
+                  size="sm"
+                >
+                  {health ? `${configuredProviders}/${totalProviders} Keys` : 'Unavailable'}
+                </Badge>
+              </div>
+              <p className="text-xs text-content-muted">
+                Google Safe Browsing, URLhaus, and PhishTank multi-source IoC verification.
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card variant="subtle">
+            <CardContent className="p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-content-primary text-xs font-medium">
+                  <Cpu className="w-4 h-4 text-brand" />
+                  <span>Machine Learning Engine</span>
+                </div>
+                <Badge
+                  variant={health?.components?.ml_models_loaded ? 'success' : 'neutral'}
+                  size="sm"
+                >
+                  {health
+                    ? health.components.ml_models_loaded
+                      ? 'Model Loaded'
+                      : 'Not Loaded'
+                    : 'Unavailable'}
+                </Badge>
+              </div>
+              <p className="text-xs text-content-muted">
+                32 lexical URL features and multilingual char-ngram Telugu/English NLP model.
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card variant="subtle">
+            <CardContent className="p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-content-primary text-xs font-medium">
+                  <Database className="w-4 h-4 text-brand" />
+                  <span>Persistence & RLS</span>
+                </div>
+                <Badge
+                  variant={health?.components?.supabase_connection === 'CONNECTED' ? 'success' : 'neutral'}
+                  size="sm"
+                >
+                  {health ? health.components.supabase_connection : 'Unavailable'}
+                </Badge>
+              </div>
+              <p className="text-xs text-content-muted">
+                Supabase PostgreSQL audit tables, finding relations, and 2-hour TTL cache.
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,11 @@
+let accessToken: string | null = null;
+
+export const setAccessToken = (token: string | null): void => {
+  accessToken = token;
+};
+
+export const clearAccessToken = (): void => {
+  accessToken = null;
+};
+
+export const getAccessToken = (): string | null => accessToken;

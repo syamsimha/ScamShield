@@ -1,0 +1,24 @@
+{
+  "model_id": "url_lexical_heuristic_reference_v1.0",
+  "model_version": "1.0.0",
+  "model_type": "HEURISTIC_BASELINE",
+  "training_status": "BLOCKED_PENDING_VERIFIED_DATASET",
+  "artifact_filename": "url_classifier_v1.json",
+  "sha256_checksum": "58a80fb822fd8a57f2f23c98b8dc69211dc5ac409d9c7ec5b0c7504e30e96963",
+  "feature_count": 32,
+  "supported_labels": [
+    "BENIGN",
+    "PHISHING",
+    "MALICIOUS"
+  ],
+  "provenance_disclosure": "Model weights are derived from architectural heuristics. This is an explicit HEURISTIC BASELINE and NOT an empirically trained ML model. Empirical model training is formally BLOCKED pending ingestion of verified external benchmark datasets.",
+  "artifact_integrity_notice": "SHA-256 checksum provides integrity validation only against accidental file corruption or tampering when the expected checksum is securely controlled by application code. It does not prevent adversary-controlled replacement if the host application environment is compromised.",
+  "evaluation_metrics": {
+    "status": "EVALUATION_BLOCKED_NO_EMPIRICAL_DATASET",
+    "precision": null,
+    "recall": null,
+    "f1_score": null,
+    "notice": "Zero fabricated or synthetic evaluation metrics are claimed."
+  }
+}
+
