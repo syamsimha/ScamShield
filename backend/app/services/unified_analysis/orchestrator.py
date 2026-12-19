@@ -14,6 +14,7 @@ from app.services.ml_classifier import URLClassifierService, get_url_classifier
 from app.services.scanners.ssrf_guard import SSRFGuard
 from app.services.scanners.url_extractor import URLFeatureExtractor
 from app.services.threat_intel.aggregator import ThreatIntelAggregator
+from app.services.threat_intel.privacy import sanitize_url_for_threat_intel
 from app.services.unified_analysis.evidence_combiner import EvidenceCombiner
 from app.services.unified_analysis.risk_engine import RiskEngine
 from app.services.url_normalizer import URLNormalizationError, URLNormalizer
@@ -79,10 +80,11 @@ class UnifiedAnalysisOrchestrator:
             ml_status = "ERROR"
 
         reports = []
+        sanitized_target = sanitize_url_for_threat_intel(normalized.canonical_url)
         if ssrf_result.is_safe:
             try:
                 reports = await asyncio.wait_for(
-                    self.threat_intel.inspect_url(normalized.canonical_url),
+                    self.threat_intel.inspect_url(sanitized_target.sanitized_url),
                     timeout=self.intel_timeout_seconds,
                 )
             except (asyncio.TimeoutError, TimeoutError):
@@ -99,6 +101,12 @@ class UnifiedAnalysisOrchestrator:
                     error_category=f"AGGREGATOR_ERROR_{type(exc).__name__.upper()}",
                 )]
 
+        if sanitized_target.was_sanitized and reports:
+            reports = [
+                r.model_copy(update={"sanitized_lookup": True})
+                for r in reports
+            ]
+
         bundle = EvidenceCombiner.combine(
             url_features=features,
             ssrf_result=ssrf_result,
@@ -113,7 +121,13 @@ class UnifiedAnalysisOrchestrator:
         elif not reports:
             bundle.evidence_status["threat_intel"] = "UNAVAILABLE"
 
-        return RiskEngine.score(bundle, TargetType.URL)
+        scored = RiskEngine.score(bundle, TargetType.URL)
+        return scored.model_copy(
+            update={
+                "intel_lookup_sanitized": sanitized_target.was_sanitized,
+                "intel_sanitization_note": sanitized_target.disclosure_note,
+            }
+        )
 
 
 async def analyze(request: AnalyzeRequest) -> AnalyzeResponse:

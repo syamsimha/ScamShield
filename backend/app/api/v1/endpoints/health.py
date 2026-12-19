@@ -1,10 +1,13 @@
 """Health evaluation and system operational telemetry endpoint."""
 
 from datetime import datetime, timezone
+from typing import Dict
 from fastapi import APIRouter, Depends, Request, status
 from app.core.config import Settings, get_settings
 from app.schemas.health import ComponentHealth, HealthResponse
+from app.schemas.threat_intelligence import ThreatIntelHealthResponse
 from app.services.ml_classifier import get_url_classifier
+from app.services.threat_intel.aggregator import ThreatIntelAggregator
 
 router = APIRouter(tags=["Health & Telemetry"])
 
@@ -16,6 +19,21 @@ def _is_valid_credential(value: str | None) -> bool:
     lower = value.strip().lower()
     placeholders = {"your_", "placeholder", "none", "null", "test_key", "change_me"}
     return not any(p in lower for p in placeholders)
+
+
+def _resolve_provider_telemetry(request: Request, settings: Settings):
+    shared_intel = getattr(request.app.state, "threat_intel", None)
+    if isinstance(shared_intel, ThreatIntelAggregator):
+        return shared_intel.get_provider_health()
+    return ThreatIntelAggregator(settings=settings).get_provider_health()
+
+
+def _summarize_provider_status(operational_status: str, configured: bool) -> str:
+    if not configured or operational_status == "UNCONFIGURED":
+        return "UNCONFIGURED"
+    if operational_status in {"COOLDOWN", "HEALTHY", "DEGRADED"}:
+        return operational_status
+    return "CONFIGURED_NOT_VERIFIED"
 
 
 @router.get(
@@ -45,20 +63,13 @@ async def check_health(request: Request, settings: Settings = Depends(get_settin
     except Exception:
         ml_loaded = False
 
-    # 3. External Threat Intelligence Provider Status
-    providers = {
-        "google_safe_browsing": (
-            "CONFIGURED_NOT_VERIFIED" if _is_valid_credential(settings.GOOGLE_SAFE_BROWSING_API_KEY) else "UNCONFIGURED"
-        ),
-        "urlhaus": (
-            "CONFIGURED_NOT_VERIFIED" if _is_valid_credential(settings.URLHAUS_API_KEY) else "UNCONFIGURED"
-        ),
-        "phishtank": (
-            "CONFIGURED_NOT_VERIFIED" if _is_valid_credential(settings.PHISHTANK_API_KEY) else "UNCONFIGURED"
-        ),
+    # 3. External Threat Intelligence Provider Telemetry (4 active Phase B.4 feeds)
+    telemetry = _resolve_provider_telemetry(request, settings)
+    providers: Dict[str, str] = {
+        item.provider_slug: _summarize_provider_status(item.operational_status, item.configured)
+        for item in telemetry
     }
 
-    # API gateway is running and healthy
     components = ComponentHealth(
         api_gateway="HEALTHY",
         supabase_connection=db_status,
@@ -71,6 +82,28 @@ async def check_health(request: Request, settings: Settings = Depends(get_settin
         environment=settings.ENVIRONMENT,
         components=components,
         providers=providers,
+        provider_telemetry=telemetry,
         timestamp=datetime.now(timezone.utc).isoformat(),
     )
 
+
+@router.get(
+    "/health/providers",
+    response_model=ThreatIntelHealthResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Threat Intelligence Provider Health Telemetry",
+    description="Exposes non-secret per-provider configuration, operational status, latency, cooldown, and cache hit/miss telemetry.",
+)
+async def check_provider_health(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> ThreatIntelHealthResponse:
+    """Return non-secret runtime health telemetry for the four active threat intelligence feeds."""
+    telemetry = _resolve_provider_telemetry(request, settings)
+    configured_count = sum(1 for item in telemetry if item.configured)
+    return ThreatIntelHealthResponse(
+        configured_count=configured_count,
+        total_count=len(telemetry),
+        providers=telemetry,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+    )

@@ -1,7 +1,9 @@
 """Health and operational telemetry schemas."""
 
-from typing import Dict, Literal
+from typing import Dict, List, Literal
 from pydantic import BaseModel, Field
+
+from app.schemas.threat_intelligence import ProviderHealthTelemetry
 
 
 class ComponentHealth(BaseModel):
@@ -42,11 +44,16 @@ class HealthResponse(BaseModel):
         description="External threat intelligence provider operational states",
         examples=[
             {
-                "google_safe_browsing": "UNCONFIGURED",
+                "virustotal": "UNCONFIGURED",
+                "google_web_risk": "UNCONFIGURED",
                 "urlhaus": "UNCONFIGURED",
                 "phishtank": "UNCONFIGURED",
             }
         ],
+    )
+    provider_telemetry: List[ProviderHealthTelemetry] = Field(
+        default_factory=list,
+        description="Detailed non-secret provider health, latency, cooldown, and cache hit/miss telemetry",
     )
     timestamp: str = Field(
         ...,

@@ -4,18 +4,24 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge } from
 
 export interface MLAnalysisCardProps {
   threatProbability: number | null | undefined;
+  prediction?: string | null;
   topFeatures?: Array<{ feature: string; value: number; impact: string }> | null;
   topNgrams?: string[] | null;
+  evaluationMetadata?: Record<string, unknown> | null;
 }
 
 export const MLAnalysisCard: React.FC<MLAnalysisCardProps> = ({
   threatProbability,
+  prediction,
   topFeatures,
   topNgrams,
+  evaluationMetadata,
 }) => {
   const hasProbability =
     typeof threatProbability === 'number' && Number.isFinite(threatProbability);
   const percentScore = hasProbability ? Math.round(threatProbability * 100) : null;
+  const mlStatus =
+    typeof evaluationMetadata?.status === 'string' ? evaluationMetadata.status : null;
 
   return (
     <Card variant="default">
@@ -26,11 +32,11 @@ export const MLAnalysisCard: React.FC<MLAnalysisCardProps> = ({
               variant={percentScore >= 70 ? 'danger' : percentScore >= 35 ? 'warning' : 'success'}
               size="sm"
             >
-              P(Threat): {percentScore}%
+              {prediction ? `${prediction} · ` : ''}P(Threat): {percentScore}%
             </Badge>
           ) : (
             <Badge variant="neutral" size="sm">
-              Model Not Configured
+              {mlStatus || 'Model Not Configured'}
             </Badge>
           )
         }
@@ -40,7 +46,7 @@ export const MLAnalysisCard: React.FC<MLAnalysisCardProps> = ({
           <CardTitle>Machine Learning Model Inference</CardTitle>
         </div>
         <CardDescription>
-          Explainable model probability output and primary contributing classification signals.
+          Independent local ML classifier output (evaluated separately from external threat-intelligence feeds).
         </CardDescription>
       </CardHeader>
 

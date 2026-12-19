@@ -6,13 +6,15 @@ import {
   HelpCircle,
   Shield,
 } from 'lucide-react';
-import { Verdict } from '../../types/scan';
+import { IntelVerdict, Verdict } from '../../types/scan';
 import { Badge } from '../common';
 
 export interface VerdictCardProps {
   verdict: Verdict;
   confidence: 'HIGH' | 'MEDIUM' | 'PROVISIONAL';
   targetType: 'URL' | 'MESSAGE';
+  reasoningSummary?: string | null;
+  threatIntelVerdict?: IntelVerdict | null;
   className?: string;
 }
 
@@ -83,6 +85,8 @@ export const VerdictCard: React.FC<VerdictCardProps> = ({
   verdict,
   confidence,
   targetType,
+  reasoningSummary,
+  threatIntelVerdict,
   className = '',
 }) => {
   const config = VERDICT_CONFIGS[verdict] || VERDICT_CONFIGS.UNVERIFIED;
@@ -121,6 +125,39 @@ export const VerdictCard: React.FC<VerdictCardProps> = ({
             <p className="text-xs text-content-secondary leading-relaxed max-w-3xl">
               {config.description}
             </p>
+
+            {(reasoningSummary || threatIntelVerdict) && (
+              <div className="pt-2 space-y-1 text-xs">
+                {threatIntelVerdict && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px] text-content-muted">
+                      Threat Intelligence Aggregate:
+                    </span>
+                    <Badge
+                      variant={
+                        threatIntelVerdict === 'MALICIOUS'
+                          ? 'danger'
+                          : threatIntelVerdict === 'SUSPICIOUS'
+                          ? 'warning'
+                          : threatIntelVerdict === 'CLEAN'
+                          ? 'success'
+                          : threatIntelVerdict === 'UNKNOWN'
+                          ? 'info'
+                          : 'neutral'
+                      }
+                      size="sm"
+                    >
+                      {threatIntelVerdict}
+                    </Badge>
+                  </div>
+                )}
+                {reasoningSummary && (
+                  <p className="text-[11px] text-content-muted font-mono leading-relaxed max-w-3xl">
+                    {reasoningSummary}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

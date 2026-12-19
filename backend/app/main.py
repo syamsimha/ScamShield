@@ -24,6 +24,9 @@ from app.core.middleware import (
     SecurityHeadersMiddleware,
 )
 from app.db.connection import DatabaseManager
+from app.db.repository import ScanRepository
+from app.services.threat_intel.aggregator import ThreatIntelAggregator
+from app.services.threat_intel.cache import ThreatIntelCache
 
 logger = logging.getLogger("scamshield.main")
 
@@ -42,6 +45,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     app.state.database = DatabaseManager(settings)
     await app.state.database.start()
+    app.state.threat_intel = ThreatIntelAggregator(
+        settings=settings,
+        cache=ThreatIntelCache(default_ttl_hours=settings.INTEL_CACHE_TTL_HOURS),
+        repository=ScanRepository(app.state.database),
+    )
 
     yield
 

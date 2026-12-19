@@ -428,14 +428,21 @@ class TestThreatIntelAggregator:
     async def test_all_unconfigured_providers(self):
         # Settings with no API keys configured
         test_settings = Settings(
-            GOOGLE_SAFE_BROWSING_API_KEY=None,
+            VIRUSTOTAL_API_KEY=None,
+            GOOGLE_WEB_RISK_API_KEY=None,
             URLHAUS_API_KEY=None,
             PHISHTANK_API_KEY=None,
         )
         aggregator = ThreatIntelAggregator(settings=test_settings)
         reports = await aggregator.inspect_url("https://example.com/check")
 
-        assert len(reports) == 3
+        assert len(reports) == 4
+        assert [r.provider_name for r in reports] == [
+            "VirusTotal",
+            "Google Web Risk",
+            "URLhaus",
+            "PhishTank",
+        ]
         assert all(r.status == ProviderStatus.UNCONFIGURED for r in reports)
         assert aggregator.is_flagged(reports) is False
         assert aggregator.get_flagged_providers(reports) == []
@@ -444,8 +451,24 @@ class TestThreatIntelAggregator:
     async def test_mixed_provider_responses(self):
         async def mock_handler(request: httpx.Request):
             url_str = str(request.url)
-            if "safebrowsing.googleapis.com" in url_str:
-                # GSB: Clean
+            if "virustotal.com" in url_str:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "attributes": {
+                                "last_analysis_stats": {
+                                    "malicious": 0,
+                                    "suspicious": 0,
+                                    "harmless": 70,
+                                    "undetected": 5,
+                                }
+                            }
+                        }
+                    },
+                )
+            elif "webrisk.googleapis.com" in url_str:
+                # Google Web Risk: Clean
                 return httpx.Response(200, json={})
             elif "urlhaus-api.abuse.ch" in url_str:
                 # URLhaus: Flagged
@@ -464,21 +487,24 @@ class TestThreatIntelAggregator:
 
         transport = httpx.MockTransport(mock_handler)
         test_settings = Settings(
-            GOOGLE_SAFE_BROWSING_API_KEY="gsb_key_test_123",
+            VIRUSTOTAL_API_KEY="vt_key_test_123",
+            GOOGLE_WEB_RISK_API_KEY="webrisk_key_test_123",
             URLHAUS_API_KEY="urlhaus_key_test_123",
             PHISHTANK_API_KEY="phishtank_key_test_123",
+            INTEL_RETRY_BASE_DELAY_SECONDS=0.0,
         )
-        aggregator = ThreatIntelAggregator(settings=test_settings)
+        aggregator = ThreatIntelAggregator(settings=test_settings, cache=ThreatIntelCache(default_ttl_hours=1))
 
         async with httpx.AsyncClient(transport=transport) as mock_http_client:
             reports = await aggregator.inspect_url(
                 "https://target.com/check", client=mock_http_client
             )
 
-        assert len(reports) == 3
+        assert len(reports) == 4
         status_map = {r.provider_name: r.status for r in reports}
 
-        assert status_map["Google Safe Browsing"] == ProviderStatus.AVAILABLE_CLEAN
+        assert status_map["VirusTotal"] == ProviderStatus.AVAILABLE_CLEAN
+        assert status_map["Google Web Risk"] == ProviderStatus.AVAILABLE_CLEAN
         assert status_map["URLhaus"] == ProviderStatus.AVAILABLE_FLAGGED
         assert status_map["PhishTank"] == ProviderStatus.ERROR
 
@@ -488,15 +514,16 @@ class TestThreatIntelAggregator:
 
     @pytest.mark.asyncio
     async def test_cache_deduplication_repeat_query(self):
-        call_counts = {"gsb": 0}
+        call_counts = {"webrisk": 0}
 
         async def mock_handler(request: httpx.Request):
-            call_counts["gsb"] += 1
+            call_counts["webrisk"] += 1
             return httpx.Response(200, json={})
 
         transport = httpx.MockTransport(mock_handler)
         test_settings = Settings(
-            GOOGLE_SAFE_BROWSING_API_KEY="gsb_key_test_123",
+            VIRUSTOTAL_API_KEY=None,
+            GOOGLE_WEB_RISK_API_KEY="webrisk_key_test_123",
             URLHAUS_API_KEY=None,
             PHISHTANK_API_KEY=None,
         )
@@ -509,11 +536,13 @@ class TestThreatIntelAggregator:
             # Query 2: Cache hit
             reports2 = await aggregator.inspect_url("https://cache-target.com", client=mock_http_client)
 
-        assert call_counts["gsb"] == 1  # Only queried once!
-        gsb_report1 = [r for r in reports1 if r.provider_name == "Google Safe Browsing"][0]
-        gsb_report2 = [r for r in reports2 if r.provider_name == "Google Safe Browsing"][0]
-        assert gsb_report1.status == ProviderStatus.AVAILABLE_CLEAN
-        assert gsb_report2.status == ProviderStatus.AVAILABLE_CLEAN
+        assert call_counts["webrisk"] == 1  # Only queried once!
+        wr_report1 = [r for r in reports1 if r.provider_name == "Google Web Risk"][0]
+        wr_report2 = [r for r in reports2 if r.provider_name == "Google Web Risk"][0]
+        assert wr_report1.status == ProviderStatus.AVAILABLE_CLEAN
+        assert wr_report1.from_cache is False
+        assert wr_report2.status == ProviderStatus.AVAILABLE_CLEAN
+        assert wr_report2.from_cache is True
 
     @pytest.mark.asyncio
     async def test_isolated_timeout_budget(self):
@@ -524,16 +553,18 @@ class TestThreatIntelAggregator:
 
         transport = httpx.MockTransport(mock_handler)
         test_settings = Settings(
-            GOOGLE_SAFE_BROWSING_API_KEY="gsb_key_test_123",
+            VIRUSTOTAL_API_KEY=None,
+            GOOGLE_WEB_RISK_API_KEY="webrisk_key_test_123",
             URLHAUS_API_KEY=None,
             PHISHTANK_API_KEY=None,
             INTEL_TIMEOUT_SECONDS=0.1,  # Short timeout for test
+            INTEL_CONNECT_TIMEOUT_SECONDS=0.1,
         )
-        aggregator = ThreatIntelAggregator(settings=test_settings)
+        aggregator = ThreatIntelAggregator(settings=test_settings, cache=ThreatIntelCache(default_ttl_hours=1))
 
         async with httpx.AsyncClient(transport=transport) as mock_http_client:
             reports = await aggregator.inspect_url("https://lagging-feed.com", client=mock_http_client)
 
-        gsb_report = [r for r in reports if r.provider_name == "Google Safe Browsing"][0]
-        assert gsb_report.status == ProviderStatus.TIMEOUT
+        wr_report = [r for r in reports if r.provider_name == "Google Web Risk"][0]
+        assert wr_report.status == ProviderStatus.TIMEOUT
 

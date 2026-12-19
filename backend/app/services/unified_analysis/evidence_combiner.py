@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
 
-from app.schemas.enums import EvidenceCategory, FindingSeverity, ProviderStatus
+from app.schemas.enums import EvidenceCategory, FindingSeverity, IntelVerdict, ProviderStatus
 from app.schemas.evidence import ThreatFinding
 from app.schemas.message_analysis import MessageAnalysisResult
 from app.schemas.ml_analysis import URLMLAnalysis
@@ -108,15 +108,20 @@ class EvidenceCombiner:
             for report in bundle.provider_reports:
                 bundle.evidence_status[f"intel:{report.provider_name}"] = report.status.value
                 if report.status == ProviderStatus.AVAILABLE_FLAGGED:
+                    is_suspicious_only = report.source_verdict == IntelVerdict.SUSPICIOUS
                     bundle.findings.append(ThreatFinding(
                         category=EvidenceCategory.INTEL,
                         rule_name="INTEL_" + "_".join(report.provider_name.upper().split()),
-                        severity=FindingSeverity.CRITICAL,
-                        title="Threat intelligence provider reported a match",
+                        severity=FindingSeverity.HIGH if is_suspicious_only else FindingSeverity.CRITICAL,
+                        title=(
+                            "Threat intelligence provider reported suspicious indicators"
+                            if is_suspicious_only
+                            else "Threat intelligence provider reported a match"
+                        ),
                         description=report.threat_details or "A configured threat intelligence provider reported a match.",
                         source=report.provider_name,
-                        confidence="HIGH",
-                        is_confirmed=True,
+                        confidence="MEDIUM" if is_suspicious_only else "HIGH",
+                        is_confirmed=not is_suspicious_only,
                         raw_evidence=report.raw_evidence,
                     ))
 

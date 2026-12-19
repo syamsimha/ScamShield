@@ -35,6 +35,9 @@ export const HistoryFilters: React.FC<HistoryFiltersProps> = ({
       {/* Top Search Input */}
       <div>
         <Input
+          id="history-search"
+          name="history-search"
+          aria-label="Search investigation audit trails"
           placeholder="Search investigation audit trails by URL, keywords, or preview text..."
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
@@ -70,6 +73,9 @@ export const HistoryFilters: React.FC<HistoryFiltersProps> = ({
           <div className="flex items-center gap-1.5 bg-surface-elevated p-1 rounded-lg border border-border-subtle">
             <span className="text-[10px] font-mono text-content-muted px-2 uppercase">Verdict:</span>
             <select
+              id="history-verdict"
+              name="history-verdict"
+              aria-label="Filter by verdict"
               value={verdict}
               onChange={(e) => onVerdictChange(e.target.value as VerdictFilter)}
               disabled={disabled}

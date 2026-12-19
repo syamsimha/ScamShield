@@ -13,6 +13,7 @@ from app.schemas.auth import AuthenticatedPrincipal
 from app.schemas.enums import AuditEventType, Permission, TargetType
 from app.schemas.url_scan import URLScanRequest, URLScanResponse
 from app.services.inspection_orchestrator import InspectionOrchestrator
+from app.services.threat_intel.aggregator import ThreatIntelAggregator
 from app.services.unified_analysis.risk_engine import RiskEngine
 from app.services.url_normalizer import URLNormalizationError
 from app.db.repository import ScanRepository
@@ -29,8 +30,21 @@ async def scan_url(
     _rate_limit: None = Depends(require_scan_rate_limit),
 ) -> URLScanResponse:
     """Passively inspect a URL without contacting the submitted target."""
+    database = getattr(request.app.state, "database", None)
     try:
-        response = await InspectionOrchestrator().scan_url(payload)
+        orchestrator = InspectionOrchestrator()
+        shared_intel = getattr(request.app.state, "threat_intel", None)
+        if shared_intel is not None and type(orchestrator.threat_intel) is ThreatIntelAggregator:
+            if database is not None and hasattr(database, "pool") and hasattr(shared_intel, "set_repository"):
+                shared_intel.set_repository(ScanRepository(database))
+            orchestrator.threat_intel = shared_intel
+        elif (
+            database is not None
+            and hasattr(database, "pool")
+            and hasattr(orchestrator.threat_intel, "set_repository")
+        ):
+            orchestrator.threat_intel.set_repository(ScanRepository(database))
+        response = await orchestrator.scan_url(payload)
     except URLNormalizationError:
         raise InvalidInputException("URL could not be normalized.") from None
     except ScamShieldException:
@@ -42,15 +56,16 @@ async def scan_url(
     owner_user_id = resolve_storage_owner_id(principal)
     risk_band_enum = RiskEngine.classify_risk_band(response.risk_score)
     risk_band = risk_band_enum.value if risk_band_enum is not None else None
-    reasoning_summary = RiskEngine.summarize_findings(response.findings, response.risk_score)
+    reasoning_summary = response.reasoning_summary or RiskEngine.summarize_findings(
+        response.findings, response.risk_score
+    )
     ml_status = (response.ml_analysis.evaluation_metadata or {}).get("status")
-    evidence_status = {
+    evidence_status = response.evidence_status or {
         "url_features": "AVAILABLE",
         "url_ml": str(ml_status or ("INFERRED" if response.ml_analysis.threat_probability is not None else "UNAVAILABLE")),
         **{f"intel:{report.provider_name}": report.status.value for report in response.threat_intelligence},
     }
 
-    database = getattr(request.app.state, "database", None)
     if database is not None:
         try:
             await ScanRepository(database).save_completed_scan(

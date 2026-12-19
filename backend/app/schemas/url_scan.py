@@ -2,11 +2,11 @@
 
 import ipaddress
 import re
-from typing import List, Optional
+from typing import Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel, Field, field_validator
 from app.schemas.common import OptionalDomainIntel
-from app.schemas.enums import ConfidenceLevel, Verdict
+from app.schemas.enums import ConfidenceLevel, IntelVerdict, Verdict
 from app.schemas.evidence import ThreatFinding
 from app.schemas.ml_analysis import URLMLAnalysis
 from app.schemas.threat_intelligence import ProviderReport
@@ -162,7 +162,27 @@ class URLScanResponse(BaseModel):
     )
     threat_intelligence: List[ProviderReport] = Field(
         default_factory=list,
-        description="Results from external reputation feeds (Google Safe Browsing, URLhaus, PhishTank)",
+        description="Results from external reputation feeds (VirusTotal, Google Web Risk, URLhaus, PhishTank)",
+    )
+    threat_intel_verdict: Optional[IntelVerdict] = Field(
+        default=None,
+        description="Separated 5-state threat-intelligence assessment (MALICIOUS, SUSPICIOUS, CLEAN, UNKNOWN, PROVIDER_UNAVAILABLE)",
+    )
+    intel_lookup_sanitized: bool = Field(
+        default=False,
+        description="True if embedded credentials, fragments, or sensitive/PII query parameters were redacted before external lookup",
+    )
+    intel_sanitization_note: Optional[str] = Field(
+        default=None,
+        description="Explicit disclosure when external provider lookups used a sanitized URL representation",
+    )
+    reasoning_summary: Optional[str] = Field(
+        default=None,
+        description="Plain-language summary of active components and final assessment",
+    )
+    evidence_status: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Per-component participation and availability map",
     )
     findings: List[ThreatFinding] = Field(
         default_factory=list,

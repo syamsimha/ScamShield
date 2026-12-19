@@ -5,7 +5,6 @@ import logging
 import time
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 from app.core.config import Settings, get_settings
@@ -20,16 +19,12 @@ from app.services.ml_classifier import URLClassifierService, get_url_classifier
 from app.services.scanners.ssrf_guard import SSRFGuard
 from app.services.scanners.url_extractor import URLFeatureExtractor
 from app.services.threat_intel.aggregator import ThreatIntelAggregator
+from app.services.threat_intel.privacy import sanitize_url_for_threat_intel
 from app.services.unified_analysis.evidence_combiner import EvidenceCombiner
 from app.services.unified_analysis.risk_engine import RiskEngine
 from app.services.url_normalizer import URLNormalizationError, URLNormalizer
 
 logger = logging.getLogger(__name__)
-
-SENSITIVE_QUERY_KEYS = {
-    "access_token", "api_key", "apikey", "auth", "authorization", "code",
-    "key", "otp", "password", "refresh_token", "secret", "session", "token",
-}
 
 ENGLISH_GUIDANCE = (
     "Do not share passwords, one-time codes, payment PINs, or financial details. "
@@ -40,16 +35,7 @@ TELUGU_GUIDANCE = "పాస్‌వర్డ్‌లు, OTPలు లేద�
 
 def _safe_url_for_response(value: str) -> str:
     """Remove URL userinfo and redact sensitive query values for response display."""
-    try:
-        parts = urlsplit(value)
-        authority = parts.netloc.rsplit("@", 1)[-1]
-        query = urlencode([
-            (key, "[REDACTED]" if key.lower().replace("-", "_") in SENSITIVE_QUERY_KEYS else item)
-            for key, item in parse_qsl(parts.query, keep_blank_values=True)
-        ])
-        return urlunsplit((parts.scheme, authority, parts.path, query, ""))
-    except Exception:
-        return "[URL REDACTED]"
+    return sanitize_url_for_threat_intel(value).sanitized_url
 
 
 class InspectionOrchestrator:
@@ -60,10 +46,13 @@ class InspectionOrchestrator:
         classifier: Optional[URLClassifierService] = None,
         threat_intel: Optional[ThreatIntelAggregator] = None,
         settings: Optional[Settings] = None,
+        repository: Optional[object] = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.classifier = classifier or get_url_classifier()
         self.threat_intel = threat_intel or ThreatIntelAggregator(settings=self.settings)
+        if threat_intel is None and repository is not None and hasattr(self.threat_intel, "set_repository"):
+            self.threat_intel.set_repository(repository)
 
     async def scan_url(self, request: URLScanRequest) -> URLScanResponse:
         started = time.perf_counter()
@@ -74,11 +63,12 @@ class InspectionOrchestrator:
         ssrf_result = SSRFGuard.validate_target(normalized)
         features = URLFeatureExtractor.extract(normalized)
         ml_analysis = self.classifier.predict_from_features(features)
-        safe_url = _safe_url_for_response(normalized.canonical_url)
+        sanitized_target = sanitize_url_for_threat_intel(normalized.canonical_url)
+        safe_url = sanitized_target.sanitized_url
 
         try:
             reports = await asyncio.wait_for(
-            self.threat_intel.inspect_url(safe_url),
+                self.threat_intel.inspect_url(safe_url),
                 timeout=self.settings.TOTAL_SCAN_TIMEOUT_SECONDS,
             )
         except (asyncio.TimeoutError, TimeoutError):
@@ -94,6 +84,12 @@ class InspectionOrchestrator:
                 status=ProviderStatus.ERROR,
                 error_category=f"AGGREGATOR_ERROR_{type(exc).__name__.upper()}",
             )]
+
+        if sanitized_target.was_sanitized:
+            reports = [
+                r.model_copy(update={"sanitized_lookup": True})
+                for r in reports
+            ]
 
         evidence = EvidenceCombiner.combine(
             url_features=features,
@@ -112,6 +108,11 @@ class InspectionOrchestrator:
             risk_score=risk.risk_score,
             confidence_level=risk.confidence_level,
             threat_intelligence=risk.provider_reports,
+            threat_intel_verdict=risk.threat_intel_verdict,
+            intel_lookup_sanitized=sanitized_target.was_sanitized,
+            intel_sanitization_note=sanitized_target.disclosure_note,
+            reasoning_summary=risk.reasoning_summary,
+            evidence_status=risk.evidence_status,
             findings=risk.findings,
             ml_analysis=ml_analysis,
             execution_time_ms=max(0, int((time.perf_counter() - started) * 1000)),

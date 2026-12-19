@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.common import sanitize_sensitive_data
-from app.schemas.enums import ConfidenceLevel, TargetType, Verdict
+from app.schemas.enums import ConfidenceLevel, IntelVerdict, TargetType, Verdict
 from app.schemas.evidence import ThreatFinding
 from app.schemas.message_scan import MessageScanRequest
 from app.schemas.threat_intelligence import ProviderReport
@@ -84,6 +84,9 @@ class AnalyzeResponse(BaseModel):
     confidence_level: ConfidenceLevel
     findings: List[ThreatFinding] = Field(default_factory=list)
     provider_reports: List[ProviderReport] = Field(default_factory=list)
+    threat_intel_verdict: Optional[IntelVerdict] = None
+    intel_lookup_sanitized: bool = False
+    intel_sanitization_note: Optional[str] = None
     evidence_status: Dict[str, str] = Field(default_factory=dict)
     reasoning_summary: str
     safety_disclaimer: str = (
@@ -94,6 +97,12 @@ class AnalyzeResponse(BaseModel):
     @field_validator("provider_reports", mode="before")
     @classmethod
     def sanitize_provider_reports(cls, value: object) -> object:
+        import re
+
+        iso_ts_pattern = re.compile(
+            r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})?$"
+        )
+
         def redact_credentials(item: object) -> object:
             if isinstance(item, BaseModel):
                 return redact_credentials(item.model_dump())
@@ -103,6 +112,12 @@ class AnalyzeResponse(BaseModel):
                     key_text = str(key).lower()
                     if any(secret_name in key_text for secret_name in ("password", "passwd", "api_key", "token", "secret", "authorization")):
                         sanitized[key] = "[REDACTED]"
+                    elif (
+                        key_text in {"check_timestamp", "cache_expires_at", "expire_time", "verification_time", "date_added"}
+                        and isinstance(nested, str)
+                        and iso_ts_pattern.match(nested.strip())
+                    ):
+                        sanitized[key] = nested
                     else:
                         sanitized[key] = redact_credentials(nested)
                 return sanitized

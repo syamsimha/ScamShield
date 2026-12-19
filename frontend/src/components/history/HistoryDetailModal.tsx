@@ -300,15 +300,39 @@ export const HistoryDetailModal: React.FC<HistoryDetailModalProps> = ({ item, on
                     key={provider.id}
                     className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 space-y-0.5">
                       <span className="font-medium text-content-primary block">{provider.provider_name}</span>
                       {provider.threat_details && (
                         <span className="text-[11px] text-status-danger block truncate">
                           {provider.threat_details}
                         </span>
                       )}
+                      {provider.error_category && (
+                        <span className="text-[10px] font-mono text-content-muted block truncate">
+                          Reason: {provider.error_category}
+                        </span>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 font-mono text-[11px]">
+                      {provider.from_cache && (
+                        <Badge variant="info" size="sm">Cached</Badge>
+                      )}
+                      {provider.source_verdict && (
+                        <Badge
+                          variant={
+                            provider.source_verdict === 'MALICIOUS'
+                              ? 'danger'
+                              : provider.source_verdict === 'SUSPICIOUS'
+                              ? 'warning'
+                              : provider.source_verdict === 'CLEAN'
+                              ? 'success'
+                              : 'neutral'
+                          }
+                          size="sm"
+                        >
+                          {provider.source_verdict}
+                        </Badge>
+                      )}
                       <span className="text-content-muted">{provider.response_time_ms} ms</span>
                       <Badge variant="neutral" size="sm">{provider.status}</Badge>
                     </div>

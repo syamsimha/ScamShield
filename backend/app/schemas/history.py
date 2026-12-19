@@ -178,10 +178,12 @@ class HistoryProviderRecord(BaseModel):
     id: str
     provider_name: str
     status: str
+    source_verdict: Optional[str] = None
     response_time_ms: int = Field(default=0, ge=0)
     threat_details: Optional[str] = None
     error_category: Optional[str] = None
     check_timestamp: Optional[str] = None
+    from_cache: bool = False
     raw_evidence: Dict[str, Any] = Field(default_factory=dict)
 
 

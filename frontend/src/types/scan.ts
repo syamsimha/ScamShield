@@ -5,6 +5,13 @@
 
 export type Verdict = 'MALICIOUS' | 'SUSPICIOUS' | 'NO_KNOWN_THREAT' | 'UNVERIFIED';
 
+export type IntelVerdict =
+  | 'MALICIOUS'
+  | 'SUSPICIOUS'
+  | 'CLEAN'
+  | 'UNKNOWN'
+  | 'PROVIDER_UNAVAILABLE';
+
 export type ProviderStatus =
   | 'AVAILABLE_CLEAN'
   | 'AVAILABLE_FLAGGED'
@@ -26,8 +33,32 @@ export interface ThreatFinding {
 export interface ProviderReport {
   provider_name: string;
   status: ProviderStatus;
+  source_verdict?: IntelVerdict | null;
   response_time_ms: number;
   threat_details?: string | null;
+  check_timestamp?: string | null;
+  error_category?: string | null;
+  from_cache?: boolean;
+  cache_expires_at?: string | null;
+  sanitized_lookup?: boolean;
+  raw_evidence?: Record<string, unknown> | null;
+}
+
+export interface ProviderHealthTelemetry {
+  provider_name: string;
+  provider_slug: string;
+  configured: boolean;
+  operational_status: string;
+  last_status?: ProviderStatus | null;
+  last_source_verdict?: IntelVerdict | null;
+  last_successful_lookup?: string | null;
+  last_error_category?: string | null;
+  last_response_time_ms?: number | null;
+  cooldown_active: boolean;
+  cooldown_remaining_seconds: number;
+  cache_hits: number;
+  cache_misses: number;
+  last_cache_result?: 'L1_HIT' | 'L2_HIT' | 'MISS' | null;
 }
 
 export interface OptionalDomainIntel {
@@ -51,9 +82,15 @@ export interface URLScanResponse {
   risk_score: number | null;
   confidence_level: 'HIGH' | 'MEDIUM' | 'PROVISIONAL';
   threat_intelligence: ProviderReport[];
+  threat_intel_verdict?: IntelVerdict | null;
+  intel_lookup_sanitized?: boolean;
+  intel_sanitization_note?: string | null;
+  reasoning_summary?: string | null;
+  evidence_status?: Record<string, string>;
   findings: ThreatFinding[];
   domain_intelligence?: OptionalDomainIntel | null;
   ml_analysis: {
+    prediction?: string | null;
     threat_probability: number | null;
     top_contributing_features?: Array<{ feature: string; value: number; impact: string }> | null;
     evaluation_metadata?: Record<string, unknown> | null;
@@ -98,6 +135,7 @@ export interface HealthResponse {
     ml_models_loaded: boolean;
   };
   providers: Record<string, string>;
+  provider_telemetry?: ProviderHealthTelemetry[];
   timestamp: string;
 }
 
@@ -176,10 +214,12 @@ export interface HistoryProviderRecord {
   id: string;
   provider_name: string;
   status: ProviderStatus | string;
+  source_verdict?: IntelVerdict | string | null;
   response_time_ms: number;
   threat_details?: string | null;
   error_category?: string | null;
   check_timestamp?: string | null;
+  from_cache?: boolean;
   raw_evidence: Record<string, unknown>;
 }
 

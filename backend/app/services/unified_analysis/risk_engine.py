@@ -1,15 +1,16 @@
-"""Deterministic provisional risk scoring over available evidence."""
+"""Deterministic risk scoring over separated ML, lexical, heuristic, and threat-intel evidence."""
 
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence
 
 from app.schemas.analyze import AnalyzeResponse, RiskBand
-from app.schemas.enums import ConfidenceLevel, TargetType, Verdict
+from app.schemas.enums import ConfidenceLevel, IntelVerdict, ProviderStatus, TargetType, Verdict
 from app.schemas.evidence import ThreatFinding
+from app.services.threat_intel.aggregator import ThreatIntelAggregator
 from app.services.unified_analysis.evidence_combiner import EvidenceBundle
 
 
 class RiskEngine:
-    """Assign a heuristic score and evidence-qualified verdict, never a probability."""
+    """Assign a heuristic score and evidence-qualified verdict, preserving component separation."""
 
     SEVERITY_POINTS = {"INFO": 0, "LOW": 12, "MEDIUM": 25, "HIGH": 40, "CRITICAL": 60}
     FAILURE_STATUSES = {"TIMEOUT", "ERROR", "UNCONFIGURED", "UNAVAILABLE", "EXTRACTION_FAILURE"}
@@ -28,15 +29,81 @@ class RiskEngine:
         return RiskBand.LOW
 
     @staticmethod
-    def summarize_findings(findings: Sequence[ThreatFinding], score: Optional[int]) -> str:
-        """Build a concise, non-deceptive reasoning summary from findings and score."""
+    def describe_participation(
+        bundle: EvidenceBundle,
+        target_type: TargetType,
+        threat_intel_verdict: Optional[IntelVerdict] = None,
+    ) -> str:
+        """Build a concise explanation of which detection components participated or were unavailable."""
+        active_parts: List[str] = []
+        unavailable_parts: List[str] = []
+
+        if target_type == TargetType.MESSAGE:
+            nlp_status = bundle.evidence_status.get("message_nlp")
+            if nlp_status in {"ANALYZED", "NO_KNOWN_INDICATORS"}:
+                active_parts.append(f"Multilingual NLP ({nlp_status})")
+            elif nlp_status:
+                unavailable_parts.append(f"Multilingual NLP ({nlp_status})")
+        else:
+            if bundle.evidence_status.get("url_features") == "AVAILABLE":
+                active_parts.append("URL lexical analysis")
+            elif "url_features" in bundle.evidence_status:
+                unavailable_parts.append(f"URL lexical analysis ({bundle.evidence_status['url_features']})")
+
+            ml_status = bundle.evidence_status.get("url_ml")
+            if ml_status == "INFERRED":
+                active_parts.append("ML classifier (INFERRED)")
+            elif ml_status:
+                unavailable_parts.append(f"ML classifier ({ml_status})")
+
+            if bundle.ssrf_blocked:
+                active_parts.append("Static SSRF Guard (BLOCKED)")
+            elif bundle.provider_reports:
+                active_intel = [
+                    r.provider_name
+                    for r in bundle.provider_reports
+                    if r.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+                ]
+                inactive_intel = [
+                    f"{r.provider_name} ({r.error_category or r.status.value})"
+                    for r in bundle.provider_reports
+                    if r.status not in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+                ]
+                if active_intel:
+                    verdict_label = threat_intel_verdict.value if threat_intel_verdict else "EVALUATED"
+                    active_parts.append(
+                        f"Threat Intelligence [{verdict_label}] ({', '.join(active_intel)})"
+                    )
+                if inactive_intel:
+                    unavailable_parts.append(f"Threat feeds incomplete: {', '.join(inactive_intel)}")
+            elif "threat_intel" in bundle.evidence_status:
+                unavailable_parts.append(f"Threat Intelligence ({bundle.evidence_status['threat_intel']})")
+
+        clauses: List[str] = []
+        if active_parts:
+            clauses.append(f"Participated: {'; '.join(active_parts)}.")
+        if unavailable_parts:
+            clauses.append(f"Unavailable or incomplete: {'; '.join(unavailable_parts)}.")
+        return " ".join(clauses)
+
+    @staticmethod
+    def summarize_findings(
+        findings: Sequence[ThreatFinding],
+        score: Optional[int],
+        participation_note: Optional[str] = None,
+    ) -> str:
+        """Build a concise, non-deceptive reasoning summary from findings, score, and participation."""
         if findings:
-            return "Risk assessment is based on: " + "; ".join(
+            base = "Risk assessment is based on: " + "; ".join(
                 finding.title for finding in findings[:4]
             ) + "."
-        if score == 0:
-            return "No known risk indicators were detected by the available analysis. This is not a guarantee of safety."
-        return "Evidence was incomplete; a clean assessment cannot be made."
+        elif score == 0:
+            base = "No known risk indicators were detected by the available analysis. This is not a guarantee of safety."
+        else:
+            base = "Evidence was incomplete; a clean assessment cannot be made."
+        if participation_note:
+            return f"{base} {participation_note}"
+        return base
 
     @classmethod
     def score(cls, bundle: EvidenceBundle, target_type: TargetType) -> AnalyzeResponse:
@@ -55,12 +122,17 @@ class RiskEngine:
         ):
             candidate_scores.append(round(bundle.ml_probability * 70))
 
+        threat_intel_verdict: Optional[IntelVerdict] = None
+        if target_type == TargetType.URL:
+            threat_intel_verdict = ThreatIntelAggregator.aggregate_verdict(bundle.provider_reports)
+
         provider_statuses = [
             status for key, status in bundle.evidence_status.items() if key.startswith("intel:")
         ]
         complete_url_evidence = (
             bundle.lexical_feature_count == 32
             and bundle.evidence_status.get("url_ml") == "INFERRED"
+            and threat_intel_verdict == IntelVerdict.CLEAN
             and bool(provider_statuses)
             and all(status in {"AVAILABLE_CLEAN", "AVAILABLE_FLAGGED"} for status in provider_statuses)
         )
@@ -90,6 +162,8 @@ class RiskEngine:
             verdict = Verdict.NO_KNOWN_THREAT
 
         failures = any(status in cls.FAILURE_STATUSES for status in bundle.evidence_status.values())
+        if threat_intel_verdict in {IntelVerdict.UNKNOWN, IntelVerdict.PROVIDER_UNAVAILABLE}:
+            failures = True
         if not complete_evidence and score is not None and score < 25:
             score = None
             risk_band = None
@@ -101,7 +175,8 @@ class RiskEngine:
         else:
             confidence = ConfidenceLevel.MEDIUM
 
-        summary = cls.summarize_findings(bundle.findings, score)
+        participation_note = cls.describe_participation(bundle, target_type, threat_intel_verdict)
+        summary = cls.summarize_findings(bundle.findings, score, participation_note=participation_note)
 
         return AnalyzeResponse(
             target_type=target_type,
@@ -109,6 +184,7 @@ class RiskEngine:
             risk_band=risk_band,
             verdict=verdict,
             confidence_level=confidence,
+            threat_intel_verdict=threat_intel_verdict,
             findings=bundle.findings,
             provider_reports=bundle.provider_reports,
             evidence_status=bundle.evidence_status,

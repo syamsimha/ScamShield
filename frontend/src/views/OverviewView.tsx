@@ -38,7 +38,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
   const configuredProviders = health
     ? Object.values(health.providers || {}).filter((status) => status !== 'UNCONFIGURED').length
     : 0;
-  const totalProviders = health ? Object.keys(health.providers || {}).length : 3;
+  const totalProviders = health ? Object.keys(health.providers || {}).length : 4;
 
   return (
     <div className="space-y-6">
@@ -147,7 +147,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
                 </Badge>
               </div>
               <p className="text-xs text-content-muted">
-                Google Safe Browsing, URLhaus, and PhishTank multi-source IoC verification.
+                VirusTotal v3, Google Web Risk, URLhaus, and PhishTank multi-source IoC verification.
               </p>
             </CardContent>
           </Card>
@@ -191,12 +191,82 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
                 </Badge>
               </div>
               <p className="text-xs text-content-muted">
-                Supabase PostgreSQL audit tables, finding relations, and 2-hour TTL cache.
+                Supabase PostgreSQL audit tables, finding relations, and 2-hour L1/L2 TTL cache.
               </p>
             </CardContent>
           </Card>
         </div>
       </div>
+
+      {/* Threat Intelligence Provider Telemetry (from /api/v1/health) */}
+      {health?.provider_telemetry && health.provider_telemetry.length > 0 && (
+        <div>
+          <h2 className="text-xs font-mono font-medium text-content-muted uppercase tracking-wider mb-3">
+            Threat Intelligence Feed Telemetry
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            {health.provider_telemetry.map((provider) => {
+              const badgeVariant = !provider.configured
+                ? 'neutral'
+                : provider.cooldown_active
+                ? 'warning'
+                : provider.operational_status === 'HEALTHY'
+                ? 'success'
+                : provider.operational_status === 'DEGRADED'
+                ? 'danger'
+                : 'info';
+
+              return (
+                <Card key={provider.provider_slug} variant="subtle">
+                  <CardContent className="p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-content-primary truncate">
+                        {provider.provider_name}
+                      </span>
+                      <Badge variant={badgeVariant} size="sm">
+                        {provider.operational_status}
+                      </Badge>
+                    </div>
+                    <div className="space-y-1 text-[11px] font-mono text-content-muted">
+                      <div className="flex justify-between gap-2">
+                        <span>Config:</span>
+                        <span className="text-content-secondary">
+                          {provider.configured ? 'Configured' : 'UNCONFIGURED'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Cache H/M:</span>
+                        <span className="text-content-secondary">
+                          {provider.cache_hits} / {provider.cache_misses}
+                          {provider.last_cache_result ? ` (${provider.last_cache_result})` : ''}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Latency:</span>
+                        <span className="text-content-secondary">
+                          {provider.configured && typeof provider.last_response_time_ms === 'number'
+                            ? `${provider.last_response_time_ms} ms`
+                            : '—'}
+                        </span>
+                      </div>
+                      {provider.cooldown_active && (
+                        <div className="text-status-warning truncate">
+                          Cooldown: {provider.cooldown_remaining_seconds}s
+                        </div>
+                      )}
+                      {provider.last_error_category && (
+                        <div className="text-status-danger truncate" title={provider.last_error_category}>
+                          {provider.last_error_category}
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

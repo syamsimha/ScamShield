@@ -1,120 +1,389 @@
-"""Phase 5 Threat Intelligence Aggregator Orchestrator for ScamShield AI.
+"""Phase B.4 Multi-Source Threat Intelligence Aggregator for ScamShield AI.
 
-Security & Architectural Mandates:
-- Strictly passive: inspects canonical URLs using external reputation blocklists.
-- Concurrent execution: queries GSB, URLhaus, and PhishTank in parallel via asyncio.gather.
-- Isolated timeouts: each provider capped at 2.5s budget via asyncio.wait_for.
-- Fail-open resilience: upstream timeouts, outages, and rate limits return clean status
-  (TIMEOUT / ERROR) rather than crashing or terminating the scan pipeline.
-- Quota protection: deduplicates queries using in-memory 2-hour TTL cache (cache.py).
-- Zero-mock policy: never fabricates threat indicators or fakes clean statuses on error.
+Architecture & Security Mandates:
+- Queries the four supported providers concurrently via asyncio.gather:
+  1. VirusTotal API v3 (passive GET /urls/{id})
+  2. Google Web Risk Lookup API v1 (uris:search)
+  3. abuse.ch URLhaus API v1
+  4. PhishTank CheckURL API
+  (Deprecated Google Safe Browsing v4 is excluded from active scans.)
+- Enforces tiered caching: L1 (in-memory TTL cache) -> L2 (Supabase PostgreSQL threat_intel_cache) -> Provider API.
+- Never caches TIMEOUT, ERROR, UNCONFIGURED, PROVIDER_UNAVAILABLE, INVALID_CREDENTIALS, or cooldown responses.
+- Gracefully degrades if L2 PostgreSQL cache is unavailable without failing scans.
+- Exposes non-secret provider health, latency, cooldown, and cache hit/miss telemetry.
+- Implements strict 5-state IntelVerdict aggregation (MALICIOUS, SUSPICIOUS, CLEAN, UNKNOWN, PROVIDER_UNAVAILABLE).
 """
 
 import asyncio
-from datetime import datetime, timezone
-from typing import List, Optional
+from datetime import datetime, timedelta, timezone
+import logging
+import threading
+from typing import Any, Dict, List, Optional, Sequence
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.schemas.enums import ProviderStatus
-from app.schemas.threat_intelligence import ProviderReport
+from app.schemas.enums import IntelVerdict, ProviderStatus
+from app.schemas.threat_intelligence import ProviderHealthTelemetry, ProviderReport
 from app.services.threat_intel.base import BaseThreatIntelProvider
-from app.services.threat_intel.cache import ThreatIntelCache, get_threat_intel_cache
-from app.services.threat_intel.gsb import GoogleSafeBrowsingClient
+from app.services.threat_intel.cache import (
+    ThreatIntelCache,
+    get_threat_intel_cache,
+    is_cacheable_report,
+    parse_iso_utc,
+)
 from app.services.threat_intel.phishtank import PhishTankClient
 from app.services.threat_intel.urlhaus import URLhausClient
+from app.services.threat_intel.virustotal import VirusTotalClient
+from app.services.threat_intel.webrisk import GoogleWebRiskClient
+
+logger = logging.getLogger(__name__)
+
+
+def _effective_source_verdict(report: ProviderReport) -> IntelVerdict:
+    """Resolve effective 5-state IntelVerdict from explicit source_verdict or legacy status."""
+    if report.source_verdict is not None:
+        return report.source_verdict
+    if report.status == ProviderStatus.AVAILABLE_FLAGGED:
+        return IntelVerdict.MALICIOUS
+    if report.status == ProviderStatus.AVAILABLE_CLEAN:
+        return IntelVerdict.CLEAN
+    return IntelVerdict.PROVIDER_UNAVAILABLE
 
 
 class ThreatIntelAggregator:
-    """Asynchronous orchestrator for external threat intelligence aggregation."""
+    """Asynchronous orchestrator for multi-source threat intelligence, L1/L2 caching, and telemetry."""
 
     def __init__(
         self,
         settings: Optional[Settings] = None,
         cache: Optional[ThreatIntelCache] = None,
+        repository: Optional[Any] = None,
     ):
         self.settings = settings or get_settings()
         self.cache = cache or get_threat_intel_cache(
             default_ttl_hours=self.settings.INTEL_CACHE_TTL_HOURS
         )
+        self._repository = repository
         self.timeout_seconds = self.settings.INTEL_TIMEOUT_SECONDS
 
-        # Initialize provider adapters
+        resilience_kwargs = {
+            "connect_timeout_seconds": self.settings.INTEL_CONNECT_TIMEOUT_SECONDS,
+            "read_timeout_seconds": self.settings.INTEL_TIMEOUT_SECONDS,
+            "max_retries": self.settings.INTEL_MAX_RETRIES,
+            "retry_base_delay_seconds": self.settings.INTEL_RETRY_BASE_DELAY_SECONDS,
+            "default_cooldown_seconds": self.settings.INTEL_DEFAULT_COOLDOWN_SECONDS,
+        }
+
         self.providers: List[BaseThreatIntelProvider] = [
-            GoogleSafeBrowsingClient(api_key=self.settings.GOOGLE_SAFE_BROWSING_API_KEY),
-            URLhausClient(api_key=self.settings.URLHAUS_API_KEY),
-            PhishTankClient(api_key=self.settings.PHISHTANK_API_KEY),
+            VirusTotalClient(
+                api_key=self.settings.VIRUSTOTAL_API_KEY,
+                **resilience_kwargs,
+            ),
+            GoogleWebRiskClient(
+                api_key=self.settings.GOOGLE_WEB_RISK_API_KEY,
+                **resilience_kwargs,
+            ),
+            URLhausClient(
+                api_key=self.settings.URLHAUS_API_KEY,
+                **resilience_kwargs,
+            ),
+            PhishTankClient(
+                api_key=self.settings.PHISHTANK_API_KEY,
+                allow_unauthenticated=self.settings.PHISHTANK_ALLOW_UNAUTHENTICATED,
+                **resilience_kwargs,
+            ),
         ]
+
+        self._telemetry_lock = threading.Lock()
+        self._telemetry: Dict[str, ProviderHealthTelemetry] = {
+            provider.provider_name: ProviderHealthTelemetry(
+                provider_name=provider.provider_name,
+                provider_slug=ThreatIntelCache.generate_provider_slug(provider.provider_name),
+                configured=provider.is_configured,
+                operational_status="READY" if provider.is_configured else "UNCONFIGURED",
+                cooldown_active=provider.is_in_cooldown,
+                cooldown_remaining_seconds=round(provider.cooldown_remaining_seconds, 2),
+            )
+            for provider in self.providers
+        }
+
+    def set_repository(self, repository: Optional[Any]) -> None:
+        """Bind or update the L2 Supabase repository at runtime."""
+        self._repository = repository
+
+    def _record_cache_hit(
+        self,
+        provider: BaseThreatIntelProvider,
+        report: ProviderReport,
+        cache_tier: str,
+    ) -> None:
+        effective = _effective_source_verdict(report)
+        with self._telemetry_lock:
+            current = self._telemetry[provider.provider_name]
+            self._telemetry[provider.provider_name] = current.model_copy(
+                update={
+                    "configured": provider.is_configured,
+                    "operational_status": "COOLDOWN" if provider.is_in_cooldown else "HEALTHY",
+                    "last_status": report.status,
+                    "last_source_verdict": effective,
+                    "last_successful_lookup": report.check_timestamp or current.last_successful_lookup,
+                    "last_response_time_ms": report.response_time_ms,
+                    "cooldown_active": provider.is_in_cooldown,
+                    "cooldown_remaining_seconds": round(provider.cooldown_remaining_seconds, 2),
+                    "cache_hits": current.cache_hits + 1,
+                    "last_cache_result": cache_tier,
+                }
+            )
+
+    def _record_upstream_outcome(
+        self,
+        provider: BaseThreatIntelProvider,
+        report: ProviderReport,
+        *,
+        count_cache_miss: bool,
+    ) -> None:
+        effective = _effective_source_verdict(report)
+        in_cooldown = provider.is_in_cooldown
+        err_cat = report.error_category
+
+        if not provider.is_configured or report.status == ProviderStatus.UNCONFIGURED:
+            op_status = "UNCONFIGURED"
+        elif in_cooldown or (err_cat and ("COOLDOWN" in err_cat or "RATE_LIMITED" in err_cat)):
+            op_status = "COOLDOWN"
+        elif report.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}:
+            op_status = "HEALTHY"
+        elif effective == IntelVerdict.UNKNOWN:
+            op_status = "HEALTHY"
+        else:
+            op_status = "DEGRADED"
+
+        is_success = (
+            report.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+            or effective == IntelVerdict.UNKNOWN
+        )
+
+        with self._telemetry_lock:
+            current = self._telemetry[provider.provider_name]
+            self._telemetry[provider.provider_name] = current.model_copy(
+                update={
+                    "configured": provider.is_configured,
+                    "operational_status": op_status,
+                    "last_status": report.status,
+                    "last_source_verdict": effective,
+                    "last_successful_lookup": (
+                        report.check_timestamp if is_success else current.last_successful_lookup
+                    ),
+                    "last_error_category": None if report.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED} else err_cat,
+                    "last_response_time_ms": (
+                        None
+                        if (not provider.is_configured or report.status == ProviderStatus.UNCONFIGURED)
+                        else report.response_time_ms
+                    ),
+                    "cooldown_active": in_cooldown,
+                    "cooldown_remaining_seconds": round(provider.cooldown_remaining_seconds, 2),
+                    "cache_misses": current.cache_misses + (1 if count_cache_miss else 0),
+                    "last_cache_result": "MISS" if count_cache_miss else current.last_cache_result,
+                }
+            )
+
+    def get_provider_health(self) -> List[ProviderHealthTelemetry]:
+        """Return non-secret per-provider health, latency, cooldown, and cache telemetry."""
+        snapshots: List[ProviderHealthTelemetry] = []
+        with self._telemetry_lock:
+            for provider in self.providers:
+                entry = self._telemetry[provider.provider_name]
+                in_cooldown = provider.is_in_cooldown
+                remaining = round(provider.cooldown_remaining_seconds, 2)
+                op_status = entry.operational_status
+                if not provider.is_configured:
+                    op_status = "UNCONFIGURED"
+                elif in_cooldown:
+                    op_status = "COOLDOWN"
+                elif op_status == "COOLDOWN" and not in_cooldown:
+                    op_status = "READY" if entry.last_status is None else "DEGRADED"
+
+                updated = entry.model_copy(
+                    update={
+                        "configured": provider.is_configured,
+                        "operational_status": op_status,
+                        "cooldown_active": in_cooldown,
+                        "cooldown_remaining_seconds": remaining,
+                    }
+                )
+                self._telemetry[provider.provider_name] = updated
+                snapshots.append(updated)
+        return snapshots
+
+    async def _try_get_l2_cache(self, cache_key: str) -> Optional[ProviderReport]:
+        """Read from L2 Supabase cache safely; return None on outage without failing scan."""
+        if self._repository is None:
+            return None
+        try:
+            return await self._repository.get_cached_intel(cache_key)
+        except Exception as exc:
+            logger.warning("Threat intel L2 cache read failed cleanly: %s", type(exc).__name__)
+            return None
+
+    async def _try_store_l2_cache(
+        self,
+        *,
+        cache_key: str,
+        url_hash: str,
+        report: ProviderReport,
+        expires_at: datetime,
+        provider_expires_at: Optional[datetime],
+    ) -> None:
+        """Persist cacheable report to L2 Supabase cache safely without breaking scans."""
+        if self._repository is None:
+            return
+        try:
+            await self._repository.upsert_cached_intel(
+                cache_key=cache_key,
+                canonical_url_hash=url_hash,
+                report=report,
+                expires_at=expires_at,
+                provider_expires_at=provider_expires_at,
+            )
+        except Exception as exc:
+            logger.warning("Threat intel L2 cache write failed cleanly: %s", type(exc).__name__)
 
     async def _query_single_provider(
         self,
         provider: BaseThreatIntelProvider,
         canonical_url: str,
         client: httpx.AsyncClient,
+        *,
+        sanitized_lookup: bool = False,
     ) -> ProviderReport:
-        """Query an individual provider with cache lookup, isolated timeout, and error trapping."""
-        # 1. Fast Path: Check TTL Cache
-        cached_report = self.cache.get(canonical_url, provider.provider_name)
-        if cached_report is not None:
-            return cached_report
-
-        # 2. Check if provider is configured
+        """Query an individual provider via L1 -> L2 -> External Provider with resilience."""
+        # 1. Fail closed immediately when provider credentials are missing
         if not provider.is_configured:
-            return provider.create_unconfigured_report()
+            report = provider.create_unconfigured_report()
+            self._record_upstream_outcome(provider, report, count_cache_miss=False)
+            return report
 
-        # 3. Query upstream feed with isolated 2.5s timeout budget
+        cache_key = ThreatIntelCache.generate_cache_key(canonical_url, provider.provider_name)
+        url_hash = ThreatIntelCache.generate_url_hash(canonical_url)
+
+        # 2. L1 In-Memory Cache lookup
+        l1_cached = self.cache.get(canonical_url, provider.provider_name)
+        if l1_cached is not None:
+            hydrated = l1_cached.model_copy(
+                update={
+                    "from_cache": True,
+                    "sanitized_lookup": sanitized_lookup or l1_cached.sanitized_lookup,
+                    "source_verdict": _effective_source_verdict(l1_cached),
+                }
+            )
+            self._record_cache_hit(provider, hydrated, "L1_HIT")
+            return hydrated
+
+        # 3. L2 Supabase PostgreSQL Cache lookup (falls back cleanly on outage)
+        l2_cached = await self._try_get_l2_cache(cache_key)
+        if l2_cached is not None and is_cacheable_report(l2_cached):
+            self.cache.set(canonical_url, provider.provider_name, l2_cached)
+            hydrated = l2_cached.model_copy(
+                update={
+                    "from_cache": True,
+                    "sanitized_lookup": sanitized_lookup or l2_cached.sanitized_lookup,
+                    "source_verdict": _effective_source_verdict(l2_cached),
+                }
+            )
+            self._record_cache_hit(provider, hydrated, "L2_HIT")
+            return hydrated
+
+        # 4. Respect active provider cooldown without touching upstream or caches
+        if provider.is_in_cooldown:
+            cooldown_report = provider.create_cooldown_report().model_copy(
+                update={"sanitized_lookup": sanitized_lookup}
+            )
+            self._record_upstream_outcome(provider, cooldown_report, count_cache_miss=False)
+            return cooldown_report
+
+        # 5. Query external feed under isolated timeout budget
         try:
-            report = await asyncio.wait_for(
+            raw_report = await asyncio.wait_for(
                 provider.check_url(canonical_url, client=client),
                 timeout=self.timeout_seconds,
             )
+            report = raw_report.model_copy(
+                update={
+                    "sanitized_lookup": sanitized_lookup,
+                    "source_verdict": _effective_source_verdict(raw_report),
+                }
+            )
 
-            # Cache definitive results for repeat lookups
-            if report.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}:
-                self.cache.set(canonical_url, provider.provider_name, report)
+            self._record_upstream_outcome(provider, report, count_cache_miss=True)
+
+            if is_cacheable_report(report):
+                now = datetime.now(timezone.utc)
+                ttl_expires_at = now + timedelta(hours=self.settings.INTEL_CACHE_TTL_HOURS)
+                provider_expires_at = parse_iso_utc(report.cache_expires_at)
+                effective_expires_at = (
+                    min(ttl_expires_at, provider_expires_at)
+                    if provider_expires_at is not None
+                    else ttl_expires_at
+                )
+                if effective_expires_at > now:
+                    report = report.model_copy(
+                        update={"cache_expires_at": effective_expires_at.isoformat()}
+                    )
+                    self.cache.set(canonical_url, provider.provider_name, report)
+                    await self._try_store_l2_cache(
+                        cache_key=cache_key,
+                        url_hash=url_hash,
+                        report=report,
+                        expires_at=ttl_expires_at,
+                        provider_expires_at=provider_expires_at,
+                    )
 
             return report
 
         except (asyncio.TimeoutError, TimeoutError):
             timeout_ms = int(self.timeout_seconds * 1000)
-            return provider.create_timeout_report(timeout_ms)
+            timeout_report = provider.create_timeout_report(timeout_ms).model_copy(
+                update={"sanitized_lookup": sanitized_lookup}
+            )
+            self._record_upstream_outcome(provider, timeout_report, count_cache_miss=True)
+            return timeout_report
 
-        except Exception as e:
-            # Trap any unexpected task error without breaking other concurrent providers
-            return ProviderReport(
+        except Exception as exc:
+            error_report = ProviderReport(
                 provider_name=provider.provider_name,
                 status=ProviderStatus.ERROR,
+                source_verdict=IntelVerdict.PROVIDER_UNAVAILABLE,
                 response_time_ms=0,
                 threat_details=None,
                 check_timestamp=datetime.now(timezone.utc).isoformat(),
-                error_category=f"INTERNAL_TASK_ERROR_{type(e).__name__.upper()}",
+                error_category=f"INTERNAL_TASK_ERROR_{type(exc).__name__.upper()}",
+                sanitized_lookup=sanitized_lookup,
                 raw_evidence=None,
             )
+            self._record_upstream_outcome(provider, error_report, count_cache_miss=True)
+            return error_report
 
     async def inspect_url(
         self,
         canonical_url: str,
         client: Optional[httpx.AsyncClient] = None,
+        *,
+        sanitized_lookup: bool = False,
     ) -> List[ProviderReport]:
-        """Concurrently query all configured threat intelligence feeds for a canonical URL.
-
-        Args:
-            canonical_url: Canonicalized target URL (userinfo stripped).
-            client: Optional shared httpx.AsyncClient instance.
-
-        Returns:
-            List of ProviderReport objects conforming to schema.
-        """
+        """Concurrently query all four threat intelligence feeds for a sanitized URL."""
         if client is not None:
             tasks = [
-                self._query_single_provider(provider, canonical_url, client)
+                self._query_single_provider(
+                    provider, canonical_url, client, sanitized_lookup=sanitized_lookup
+                )
                 for provider in self.providers
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
         else:
             async with httpx.AsyncClient(timeout=self.timeout_seconds + 1.0) as local_client:
                 tasks = [
-                    self._query_single_provider(provider, canonical_url, local_client)
+                    self._query_single_provider(
+                        provider, canonical_url, local_client, sanitized_lookup=sanitized_lookup
+                    )
                     for provider in self.providers
                 ]
                 results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -125,19 +394,55 @@ class ThreatIntelAggregator:
             if isinstance(res, ProviderReport):
                 reports.append(res)
             elif isinstance(res, Exception):
-                reports.append(
-                    ProviderReport(
-                        provider_name=provider.provider_name,
-                        status=ProviderStatus.ERROR,
-                        response_time_ms=0,
-                        threat_details=None,
-                        check_timestamp=datetime.now(timezone.utc).isoformat(),
-                        error_category=f"UNHANDLED_{type(res).__name__.upper()}",
-                        raw_evidence=None,
-                    )
+                err_report = ProviderReport(
+                    provider_name=provider.provider_name,
+                    status=ProviderStatus.ERROR,
+                    source_verdict=IntelVerdict.PROVIDER_UNAVAILABLE,
+                    response_time_ms=0,
+                    threat_details=None,
+                    check_timestamp=datetime.now(timezone.utc).isoformat(),
+                    error_category=f"UNHANDLED_{type(res).__name__.upper()}",
+                    sanitized_lookup=sanitized_lookup,
+                    raw_evidence=None,
                 )
+                self._record_upstream_outcome(provider, err_report, count_cache_miss=True)
+                reports.append(err_report)
 
         return reports
+
+    @staticmethod
+    def aggregate_verdict(reports: Sequence[ProviderReport]) -> IntelVerdict:
+        """Aggregate provider outcomes into a 5-state IntelVerdict without optimistic assumptions.
+
+        Rules enforced:
+        - Any MALICIOUS report overrides clean reports -> MALICIOUS.
+        - Else any SUSPICIOUS report -> SUSPICIOUS.
+        - Else any UNKNOWN report -> UNKNOWN (never treated as CLEAN).
+        - Else if zero CLEAN reports -> PROVIDER_UNAVAILABLE.
+        - Else CLEAN only when at least 2 providers participated AND every provider returned CLEAN.
+          (One clean provider alone or mixed CLEAN + PROVIDER_UNAVAILABLE resolves to UNKNOWN.)
+        """
+        if not reports:
+            return IntelVerdict.PROVIDER_UNAVAILABLE
+
+        verdicts = [_effective_source_verdict(report) for report in reports]
+
+        if IntelVerdict.MALICIOUS in verdicts:
+            return IntelVerdict.MALICIOUS
+        if IntelVerdict.SUSPICIOUS in verdicts:
+            return IntelVerdict.SUSPICIOUS
+        if IntelVerdict.UNKNOWN in verdicts:
+            return IntelVerdict.UNKNOWN
+
+        clean_count = sum(1 for v in verdicts if v == IntelVerdict.CLEAN)
+        if clean_count == 0:
+            return IntelVerdict.PROVIDER_UNAVAILABLE
+
+        if clean_count >= 2 and all(v == IntelVerdict.CLEAN for v in verdicts):
+            return IntelVerdict.CLEAN
+
+        # Single clean provider or partial provider unavailability cannot prove safety.
+        return IntelVerdict.UNKNOWN
 
     @staticmethod
     def is_flagged(reports: List[ProviderReport]) -> bool:
@@ -146,7 +451,7 @@ class ThreatIntelAggregator:
 
     @staticmethod
     def get_flagged_providers(reports: List[ProviderReport]) -> List[str]:
-        """Return names of all providers that flagged the URL as malicious."""
+        """Return names of all providers that flagged the URL as malicious or suspicious."""
         return [r.provider_name for r in reports if r.status == ProviderStatus.AVAILABLE_FLAGGED]
 
     @staticmethod
@@ -157,4 +462,3 @@ class ThreatIntelAggregator:
             for r in reports
             if r.status == ProviderStatus.AVAILABLE_FLAGGED and r.threat_details
         ]
-

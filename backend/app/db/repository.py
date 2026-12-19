@@ -2,12 +2,12 @@
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
 
 from app.schemas.analytics import AnalyticsOverviewResponse, ThreatCategoryCount, VerdictDistribution
-from app.schemas.enums import SortOrder, TargetType, Verdict
+from app.schemas.enums import IntelVerdict, ProviderStatus, SortOrder, TargetType, Verdict
 from app.schemas.history import (
     HistoryDetailResponse,
     HistoryFindingRecord,
@@ -20,8 +20,16 @@ from app.schemas.history import (
     HistoryScanRecord,
     HistoryURLAnalysisRecord,
 )
+from app.schemas.threat_intelligence import ProviderReport
 
 logger = logging.getLogger(__name__)
+
+_CACHEABLE_INTEL_STATUSES = frozenset(
+    {
+        ProviderStatus.AVAILABLE_CLEAN,
+        ProviderStatus.AVAILABLE_FLAGGED,
+    }
+)
 
 
 def _to_iso(value: Any) -> Optional[str]:
@@ -202,17 +210,19 @@ class ScanRepository:
                     await connection.execute(
                         """
                         INSERT INTO public.provider_reports
-                            (scan_id, provider_name, status, response_time_ms,
-                             threat_details, error_category, check_timestamp, raw_evidence)
-                        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                            (scan_id, provider_name, status, source_verdict, response_time_ms,
+                             threat_details, error_category, check_timestamp, from_cache, raw_evidence)
+                        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
                         """,
                         scan_id,
                         report.provider_name,
                         report.status.value,
+                        report.source_verdict.value if report.source_verdict else None,
                         report.response_time_ms,
                         report.threat_details,
                         report.error_category,
                         check_timestamp,
+                        bool(getattr(report, "from_cache", False)),
                         json.dumps(report.raw_evidence or {}),
                     )
 
@@ -391,10 +401,12 @@ class ScanRepository:
                 id=str(row["id"]),
                 provider_name=row["provider_name"],
                 status=row["status"],
+                source_verdict=row["source_verdict"] if "source_verdict" in row else None,
                 response_time_ms=int(row["response_time_ms"]),
                 threat_details=row["threat_details"],
                 error_category=row["error_category"],
                 check_timestamp=_to_iso(row["check_timestamp"]),
+                from_cache=bool(row["from_cache"]) if "from_cache" in row else False,
                 raw_evidence=_parse_jsonb(row["raw_evidence"]),
             )
             for row in providers
@@ -490,3 +502,152 @@ class ScanRepository:
             detected_language_distribution=languages,
             top_threat_categories=categories,
         )
+
+    async def get_cached_intel(self, cache_key: str) -> Optional[ProviderReport]:
+        """Retrieve non-expired cached provider intelligence by cache key."""
+        if self.pool is None or not cache_key:
+            return None
+
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                """
+                SELECT provider_name, status, source_verdict, response_time_ms,
+                       threat_details, error_category, raw_evidence,
+                       cached_at, expires_at, provider_expires_at
+                FROM public.threat_intel_cache
+                WHERE cache_key = $1
+                  AND expires_at > timezone('utc', now())
+                  AND (provider_expires_at IS NULL OR provider_expires_at > timezone('utc', now()))
+                """,
+                cache_key,
+            )
+
+        if row is None:
+            return None
+
+        try:
+            status = ProviderStatus(row["status"])
+        except ValueError:
+            return None
+
+        source_verdict: Optional[IntelVerdict] = None
+        raw_source_verdict = row["source_verdict"] if "source_verdict" in row else None
+        if raw_source_verdict:
+            try:
+                source_verdict = IntelVerdict(raw_source_verdict)
+            except ValueError:
+                source_verdict = None
+
+        expires_at = row["expires_at"]
+        provider_expires_at = row["provider_expires_at"] if "provider_expires_at" in row else None
+        effective_expires = expires_at
+        if isinstance(expires_at, datetime) and isinstance(provider_expires_at, datetime):
+            effective_expires = min(expires_at, provider_expires_at)
+
+        return ProviderReport(
+            provider_name=row["provider_name"],
+            status=status,
+            source_verdict=source_verdict,
+            response_time_ms=int(row["response_time_ms"]) if "response_time_ms" in row and row["response_time_ms"] is not None else 0,
+            threat_details=row["threat_details"],
+            error_category=row["error_category"],
+            check_timestamp=_to_iso(row["cached_at"]),
+            from_cache=True,
+            cache_expires_at=_to_iso(effective_expires),
+            raw_evidence=_parse_jsonb(row["raw_evidence"]),
+        )
+
+    async def upsert_cached_intel(
+        self,
+        *,
+        cache_key: str,
+        canonical_url_hash: str,
+        report: ProviderReport,
+        expires_at: datetime,
+        provider_expires_at: Optional[datetime] = None,
+    ) -> bool:
+        """Persist cacheable threat intelligence results with TTL and optional provider expiry.
+
+        Never caches outage/error states (TIMEOUT, ERROR, RATE_LIMITED, UNCONFIGURED).
+        """
+        if self.pool is None or not cache_key:
+            return False
+        if report.status not in _CACHEABLE_INTEL_STATUSES:
+            return False
+        if len(canonical_url_hash) != 64:
+            raise ValueError("canonical_url_hash must be a 64-character SHA-256 hex digest.")
+
+        cached_at = datetime.now(timezone.utc)
+        if report.check_timestamp:
+            try:
+                cached_at = datetime.fromisoformat(report.check_timestamp.replace("Z", "+00:00"))
+            except ValueError:
+                cached_at = datetime.now(timezone.utc)
+        if cached_at.tzinfo is None:
+            cached_at = cached_at.replace(tzinfo=timezone.utc)
+
+        ttl_expires = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
+        upstream_expires = (
+            provider_expires_at
+            if provider_expires_at is None or provider_expires_at.tzinfo is not None
+            else provider_expires_at.replace(tzinfo=timezone.utc)
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                """
+                INSERT INTO public.threat_intel_cache (
+                    cache_key, canonical_url_hash, provider_name, status,
+                    source_verdict, response_time_ms, threat_details, error_category,
+                    raw_evidence, cached_at, expires_at, provider_expires_at, updated_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, timezone('utc', now()))
+                ON CONFLICT (cache_key) DO UPDATE SET
+                    canonical_url_hash = EXCLUDED.canonical_url_hash,
+                    provider_name = EXCLUDED.provider_name,
+                    status = EXCLUDED.status,
+                    source_verdict = EXCLUDED.source_verdict,
+                    response_time_ms = EXCLUDED.response_time_ms,
+                    threat_details = EXCLUDED.threat_details,
+                    error_category = EXCLUDED.error_category,
+                    raw_evidence = EXCLUDED.raw_evidence,
+                    cached_at = EXCLUDED.cached_at,
+                    expires_at = EXCLUDED.expires_at,
+                    provider_expires_at = EXCLUDED.provider_expires_at,
+                    updated_at = timezone('utc', now())
+                """,
+                cache_key,
+                canonical_url_hash,
+                report.provider_name,
+                report.status.value,
+                report.source_verdict.value if report.source_verdict else None,
+                max(0, int(report.response_time_ms)),
+                report.threat_details,
+                report.error_category,
+                json.dumps(report.raw_evidence or {}),
+                cached_at,
+                ttl_expires,
+                upstream_expires,
+            )
+        return True
+
+    async def purge_expired_intel(self) -> int:
+        """Delete expired threat intelligence cache rows and return the deleted count."""
+        if self.pool is None:
+            return 0
+
+        async with self.pool.acquire() as connection:
+            tag = await connection.execute(
+                """
+                DELETE FROM public.threat_intel_cache
+                WHERE expires_at <= timezone('utc', now())
+                   OR (provider_expires_at IS NOT NULL AND provider_expires_at <= timezone('utc', now()))
+                """
+            )
+
+        if isinstance(tag, str) and tag.startswith("DELETE "):
+            try:
+                return int(tag.split(" ", 1)[1])
+            except ValueError:
+                return 0
+        return 0

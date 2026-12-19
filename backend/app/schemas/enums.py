@@ -22,6 +22,16 @@ class ProviderStatus(str, Enum):
     UNCONFIGURED = "UNCONFIGURED"
 
 
+class IntelVerdict(str, Enum):
+    """Normalized source and aggregated threat-intelligence classification."""
+
+    MALICIOUS = "MALICIOUS"
+    SUSPICIOUS = "SUSPICIOUS"
+    CLEAN = "CLEAN"
+    UNKNOWN = "UNKNOWN"
+    PROVIDER_UNAVAILABLE = "PROVIDER_UNAVAILABLE"
+
+
 class FindingSeverity(str, Enum):
     """Severity classification for forensic evidence markers."""
 

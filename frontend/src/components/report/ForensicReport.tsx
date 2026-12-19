@@ -61,9 +61,11 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
           verdict={urlReport.verdict}
           confidence={urlReport.confidence_level}
           targetType="URL"
+          reasoningSummary={urlReport.reasoning_summary}
+          threatIntelVerdict={urlReport.threat_intel_verdict}
         />
 
-        {/* 2. Primary Metrics: Risk Score + ML Inference */}
+        {/* 2. Primary Metrics: Risk Score + ML Inference (Independent from Threat Intel) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <RiskScoreGauge
             score={urlReport.risk_score}
@@ -72,12 +74,19 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
 
           <MLAnalysisCard
             threatProbability={urlReport.ml_analysis.threat_probability}
+            prediction={urlReport.ml_analysis.prediction}
             topFeatures={urlReport.ml_analysis.top_contributing_features}
+            evaluationMetadata={urlReport.ml_analysis.evaluation_metadata}
           />
         </div>
 
         {/* 3. External Threat Intelligence Feeds */}
-        <ThreatIntelTable providers={urlReport.threat_intelligence} />
+        <ThreatIntelTable
+          providers={urlReport.threat_intelligence}
+          threatIntelVerdict={urlReport.threat_intel_verdict}
+          intelLookupSanitized={urlReport.intel_lookup_sanitized}
+          intelSanitizationNote={urlReport.intel_sanitization_note}
+        />
 
         {/* 4. Evidence Matrix (Granular Rule Violations) */}
         <EvidenceMatrix findings={urlReport.findings} />
