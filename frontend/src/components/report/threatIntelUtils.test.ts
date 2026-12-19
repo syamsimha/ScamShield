@@ -7,6 +7,7 @@ import {
   getCacheStatusMeta,
   getExtractedUrlStatusMeta,
   getIntelVerdictStyle,
+  isInformationalMLBaseline,
   resolveProviderVerdict,
 } from './threatIntelUtils.ts';
 import type { ProviderReport } from '../../types/scan.ts';
@@ -125,5 +126,21 @@ describe('Threat Intelligence UI Rendering & Integrity Helpers', () => {
     assert.equal(getExtractedUrlStatusMeta('MALFORMED').badgeVariant, 'warning');
     assert.equal(getExtractedUrlStatusMeta('SKIPPED_LIMIT').label, 'Skipped (Cap)');
     assert.equal(getExtractedUrlStatusMeta('ERROR').badgeVariant, 'danger');
+  });
+
+  it('identifies untrained HEURISTIC_BASELINE metadata cleanly so UI stays informational', () => {
+    assert.equal(
+      isInformationalMLBaseline({ provenance: 'HEURISTIC_BASELINE' }),
+      true
+    );
+    assert.equal(
+      isInformationalMLBaseline({ training_status: 'BLOCKED_PENDING_VERIFIED_DATASET' }),
+      true
+    );
+    assert.equal(
+      isInformationalMLBaseline({ status: 'INFERRED', provenance: 'TRAINED_RANDOM_FOREST' }),
+      false
+    );
+    assert.equal(isInformationalMLBaseline(null), false);
   });
 });

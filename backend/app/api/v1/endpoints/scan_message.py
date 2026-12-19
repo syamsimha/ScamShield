@@ -3,7 +3,7 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from app.core.audit import record_security_audit
 from app.core.dependencies import require_permission_or_demo, resolve_storage_owner_id
@@ -21,17 +21,72 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/scan", tags=["Inspection"])
 
 
+async def _persist_message_scan_and_audit(
+    database,
+    *,
+    response: MessageScanResponse,
+    owner_user_id: str,
+    risk_band: Optional[str],
+    reasoning_summary: str,
+    ml_status: object,
+    nlp_status: str,
+    evidence_status: dict,
+    actor_user_id: Optional[str],
+    audit_details: dict,
+    ip_address: Optional[str],
+) -> None:
+    try:
+        await ScanRepository(database).save_completed_scan(
+            scan_id=response.scan_id,
+            owner_user_id=owner_user_id,
+            target_type=TargetType.MESSAGE,
+            target_preview=response.message_preview,
+            canonical_target=None,
+            verdict=response.verdict,
+            risk_score=response.risk_score,
+            risk_band=risk_band,
+            confidence_level=response.confidence_level.value,
+            detected_language=response.detected_language,
+            execution_time_ms=response.execution_time_ms,
+            findings=response.findings,
+            provider_reports=response.threat_intelligence,
+            message_analysis={
+                "status": ml_status or evidence_status.get("message_nlp", nlp_status),
+                "mixed_script": response.detected_language == "MIXED",
+                "threat_score": response.risk_score,
+            },
+            reasoning_summary=reasoning_summary,
+            evidence_status=evidence_status,
+        )
+    except Exception as exc:
+        logger.warning("Message scan persistence failed: %s", type(exc).__name__)
+    try:
+        await ScanRepository(database).record_audit_event(
+            owner_user_id=actor_user_id,
+            event_type=AuditEventType.SCAN_EXECUTED.value,
+            action="scan_message_completed",
+            details=audit_details,
+            ip_address=ip_address,
+        )
+    except Exception as exc:
+        logger.warning("Message audit persistence failed: %s", type(exc).__name__)
+
+
 @router.post("/message", response_model=MessageScanResponse)
 async def scan_message(
     payload: MessageScanRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     principal: Optional[AuthenticatedPrincipal] = Depends(require_permission_or_demo(Permission.SCAN_EXECUTE)),
     _rate_limit: None = Depends(require_scan_rate_limit),
 ) -> MessageScanResponse:
     """Inspect message text in memory and return only a masked preview."""
     database = getattr(request.app.state, "database", None)
+    app_settings = getattr(request.app.state, "settings", None)
     try:
         orchestrator = InspectionOrchestrator()
+        if app_settings is not None and hasattr(orchestrator, "settings"):
+            orchestrator.settings = app_settings
         shared_intel = getattr(request.app.state, "threat_intel", None)
         if shared_intel is not None and type(orchestrator.threat_intel) is ThreatIntelAggregator:
             if database is not None and hasattr(database, "pool") and hasattr(shared_intel, "set_repository"):
@@ -63,33 +118,6 @@ async def scan_message(
         "message_ml": str(ml_status or "NOT_CONFIGURED"),
     }
 
-    if database is not None:
-        try:
-            await ScanRepository(database).save_completed_scan(
-                scan_id=response.scan_id,
-                owner_user_id=owner_user_id,
-                target_type=TargetType.MESSAGE,
-                target_preview=response.message_preview,
-                canonical_target=None,
-                verdict=response.verdict,
-                risk_score=response.risk_score,
-                risk_band=risk_band,
-                confidence_level=response.confidence_level.value,
-                detected_language=response.detected_language,
-                execution_time_ms=response.execution_time_ms,
-                findings=response.findings,
-                provider_reports=response.threat_intelligence,
-                message_analysis={
-                    "status": ml_status or evidence_status.get("message_nlp", nlp_status),
-                    "mixed_script": response.detected_language == "MIXED",
-                    "threat_score": response.risk_score,
-                },
-                reasoning_summary=reasoning_summary,
-                evidence_status=evidence_status,
-            )
-        except Exception as exc:
-            logger.warning("Message scan persistence failed: %s", type(exc).__name__)
-
     audit_details = {
         "scan_id": response.scan_id,
         "target_type": "MESSAGE",
@@ -105,14 +133,18 @@ async def scan_message(
         ip_address=request.client.host if request.client else None,
     )
     if database is not None:
-        try:
-            await ScanRepository(database).record_audit_event(
-                owner_user_id=principal.user_id if principal else None,
-                event_type=AuditEventType.SCAN_EXECUTED.value,
-                action="scan_message_completed",
-                details=audit_details,
-                ip_address=request.client.host if request.client else None,
-            )
-        except Exception as exc:
-            logger.warning("Message audit persistence failed: %s", type(exc).__name__)
+        background_tasks.add_task(
+            _persist_message_scan_and_audit,
+            database,
+            response=response,
+            owner_user_id=owner_user_id,
+            risk_band=risk_band,
+            reasoning_summary=reasoning_summary,
+            ml_status=ml_status,
+            nlp_status=nlp_status,
+            evidence_status=evidence_status,
+            actor_user_id=principal.user_id if principal else None,
+            audit_details=audit_details,
+            ip_address=request.client.host if request.client else None,
+        )
     return response

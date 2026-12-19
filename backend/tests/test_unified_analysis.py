@@ -88,6 +88,27 @@ def test_message_analysis_uses_existing_multilingual_analyzer():
     assert response.findings
 
 
+def test_unified_message_analysis_scans_extracted_malicious_urls():
+    intel = StubThreatIntel(
+        reports=[
+            ProviderReport(
+                provider_name="OpenPhish",
+                status=ProviderStatus.AVAILABLE_FLAGGED,
+                threat_details="Listed on OpenPhish community feed",
+            )
+        ]
+    )
+    response = asyncio.run(
+        UnifiedAnalysisOrchestrator(classifier=StubClassifier(), threat_intel=intel).analyze(
+            AnalyzeRequest(message_text="Hi friend, please check https://evil-phish.com/claim")
+        )
+    )
+
+    assert intel.targets == ["https://evil-phish.com/claim"]
+    assert response.verdict == Verdict.MALICIOUS
+    assert response.risk_score >= 95
+
+
 def test_evidence_combiner_maps_static_and_provider_findings():
     features = URLFeatureExtractor.extract("https://192.168.1.2/login")
     reports = [ProviderReport(provider_name="MockIntel", status=ProviderStatus.AVAILABLE_FLAGGED)]

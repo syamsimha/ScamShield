@@ -2,7 +2,7 @@
 
 import copy
 from datetime import datetime
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Literal, Optional, Set
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.enums import AccountStatus, AuthProvider, UserRole
@@ -165,13 +165,18 @@ class AuthenticatedPrincipal(BaseModel):
 
     @property
     def is_admin(self) -> bool:
-        """Check if principal holds administrative authority (ADMIN or OWNER)."""
-        return self.is_active and self.role in (UserRole.ADMIN, UserRole.OWNER)
+        """Check if principal holds administrative authority (ADMIN, SUPER_ADMIN, or OWNER)."""
+        return self.is_active and self.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.OWNER)
 
     @property
     def is_owner(self) -> bool:
-        """Check if principal holds root owner authority."""
-        return self.is_active and self.role == UserRole.OWNER
+        """Check if principal holds root owner / SUPER_ADMIN authority."""
+        return self.is_active and self.role in (UserRole.SUPER_ADMIN, UserRole.OWNER)
+
+    @property
+    def is_super_admin(self) -> bool:
+        """Check if principal holds SUPER_ADMIN authority."""
+        return self.is_active and self.role in (UserRole.SUPER_ADMIN, UserRole.OWNER)
 
 
 class DemoLoginResponse(BaseModel):
@@ -180,4 +185,165 @@ class DemoLoginResponse(BaseModel):
     access_token: str = Field(..., min_length=1)
     token_type: str = Field(default="bearer")
     expires_in: int = Field(..., ge=60)
+    user_id: Optional[str] = None
+    email: Optional[str] = None
+    role: Optional[str] = None
+    full_name: Optional[str] = None
+
+
+class DemoLoginRequest(BaseModel):
+    """Optional role selector for environment-gated local demo login."""
+
+    role: Literal["USER", "ADMIN"] = "USER"
+
+
+class RegisterRequest(BaseModel):
+    """Public registration request; always creates least-privilege USER role."""
+
+    email: str = Field(..., min_length=5, max_length=254)
+    full_name: str = Field(..., min_length=2, max_length=120)
+    password: str = Field(..., min_length=8, max_length=72)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: object) -> str:
+        if not isinstance(v, str):
+            raise ValueError("Email must be a string.")
+        cleaned = v.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+            raise ValueError("Invalid email address format.")
+        return cleaned
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def clean_name(cls, v: object) -> str:
+        if not isinstance(v, str) or len(v.strip()) < 2:
+            raise ValueError("Full name must contain at least 2 characters.")
+        return " ".join(v.strip().split())
+
+
+class LoginRequest(BaseModel):
+    """Password-authenticated login request."""
+
+    email: str = Field(..., min_length=5, max_length=254)
+    password: str = Field(..., min_length=8, max_length=72)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: object) -> str:
+        if not isinstance(v, str):
+            raise ValueError("Email must be a string.")
+        return v.strip().lower()
+
+
+class AuthUserProfile(BaseModel):
+    """Public user profile (strictly excludes password_hash and secrets)."""
+
+    user_id: str
+    email: str
+    full_name: str
+    role: UserRole
+    account_status: AccountStatus
+
+
+class AuthSessionResponse(BaseModel):
+    """JWT authentication session response."""
+
+    access_token: str = Field(..., min_length=1)
+    token_type: str = Field(default="bearer")
+    expires_in: int = Field(..., ge=60)
+    user: AuthUserProfile
+
+
+class AuthMeResponse(BaseModel):
+    """Current request authentication & RBAC status."""
+
+    is_authenticated: bool
+    user_id: Optional[str] = None
+    email: Optional[str] = None
+    full_name: Optional[str] = None
+    role: str
+    account_status: str = "ACTIVE"
+    auth_provider: Optional[str] = None
+    permissions: list[str] = Field(default_factory=list)
+
+
+class ProfileUpdateRequest(BaseModel):
+    """Self-service profile update (strictly excludes role and account_status)."""
+
+    full_name: str = Field(..., min_length=2, max_length=120)
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def clean_name(cls, v: object) -> str:
+        if not isinstance(v, str) or len(v.strip()) < 2:
+            raise ValueError("Full name must contain at least 2 characters.")
+        return " ".join(v.strip().split())
+
+
+class AdminCreateUserRequest(BaseModel):
+    """Admin-initiated user or administrator account provisioning request."""
+
+    email: str = Field(..., min_length=5, max_length=254)
+    full_name: str = Field(..., min_length=2, max_length=120)
+    role: Literal["USER", "ADMIN"] = "USER"
+    onboarding_method: Literal["INVITE", "TEMP_PASSWORD"] = "INVITE"
+    temporary_password: Optional[str] = Field(default=None, min_length=8, max_length=72)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: object) -> str:
+        if not isinstance(v, str):
+            raise ValueError("Email must be a string.")
+        cleaned = v.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+            raise ValueError("Invalid email address format.")
+        return cleaned
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def clean_name(cls, v: object) -> str:
+        if not isinstance(v, str) or len(v.strip()) < 2:
+            raise ValueError("Full name must contain at least 2 characters.")
+        return " ".join(v.strip().split())
+
+    @model_validator(mode="after")
+    def validate_onboarding_password(self) -> "AdminCreateUserRequest":
+        if self.onboarding_method == "TEMP_PASSWORD":
+            if not self.temporary_password or len(self.temporary_password) < 8:
+                raise ValueError("Temporary password must be at least 8 characters when using TEMP_PASSWORD onboarding.")
+        return self
+
+
+class AdminUpdateUserStatusRequest(BaseModel):
+    """Activate or deactivate (suspend) a user account."""
+
+    account_status: Literal["ACTIVE", "SUSPENDED"]
+
+
+class AdminUpdateUserRoleRequest(BaseModel):
+    """Authorized role change request (USER <-> ADMIN; SUPER_ADMIN cannot be assigned here)."""
+
+    role: Literal["USER", "ADMIN"]
+
+
+class AdminUserRecord(BaseModel):
+    """Sanitized administrative view of a user account (never includes password hashes or tokens)."""
+
+    user_id: str
+    email: str
+    full_name: str
+    role: str
+    account_status: str
+    auth_provider: str = "email"
+    created_at: str
+    last_sign_in_at: Optional[str] = None
+
+
+class AdminUsersListResponse(BaseModel):
+    """Paginated / filtered list of user accounts for Admin Controls."""
+
+    total_count: int
+    items: list[AdminUserRecord] = Field(default_factory=list)
+
 

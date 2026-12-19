@@ -7,16 +7,12 @@ import { fetchHealth } from '../../api/scanService';
 export interface AppLayoutProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
-  onOpenAuth?: () => void;
-  onSignOut?: () => void;
   children: React.ReactNode;
 }
 
 export const AppLayout: React.FC<AppLayoutProps> = ({
   activeSection,
   onSelectSection,
-  onOpenAuth,
-  onSignOut,
   children,
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -55,8 +51,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         <Header
           activeSection={activeSection}
           onOpenMobile={() => setIsMobileOpen(true)}
-          onOpenAuth={onOpenAuth}
-          onSignOut={onSignOut}
+          onNavigateAccount={() => onSelectSection('account')}
         />
 
         <main id="main-content" className="flex-1 p-4 md:p-8 max-w-7xl w-full mx-auto">

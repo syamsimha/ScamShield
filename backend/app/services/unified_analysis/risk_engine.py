@@ -45,6 +45,12 @@ class RiskEngine:
             elif nlp_status:
                 unavailable_parts.append(f"Multilingual NLP ({nlp_status})")
 
+            msg_ml_status = bundle.evidence_status.get("message_ml")
+            if msg_ml_status == "INFERRED":
+                active_parts.append("Message ML classifier (INFERRED)")
+            elif msg_ml_status:
+                unavailable_parts.append(f"Message ML classifier ({msg_ml_status})")
+
             if bundle.has_extracted_urls:
                 url_stage_status = bundle.evidence_status.get("extracted_urls", "ANALYZED")
                 if url_stage_status == "ANALYZED":
@@ -148,9 +154,15 @@ class RiskEngine:
         if (
             not bundle.ml_is_informational_only
             and bundle.ml_probability is not None
-            and any(finding.category.value == "ML" for finding in bundle.findings)
+            and any(finding.category.value == "ML" and not finding.rule_name.startswith("MESSAGE_ML_") for finding in bundle.findings)
         ):
             candidate_scores.append(round(bundle.ml_probability * 70))
+        if (
+            not bundle.message_ml_is_informational_only
+            and bundle.message_ml_probability is not None
+            and any(finding.rule_name.startswith("MESSAGE_ML_") for finding in bundle.findings)
+        ):
+            candidate_scores.append(round(bundle.message_ml_probability * 70))
 
         threat_intel_verdict: Optional[IntelVerdict] = None
         if target_type == TargetType.URL or (target_type == TargetType.MESSAGE and bundle.provider_reports):
@@ -159,24 +171,29 @@ class RiskEngine:
         provider_statuses = [
             status for key, status in bundle.evidence_status.items() if key.startswith("intel:")
         ]
+        active_provider_statuses = [status for status in provider_statuses if status != "UNCONFIGURED"]
         complete_url_evidence = (
             bundle.lexical_feature_count == 32
             and bundle.evidence_status.get("url_ml") == "INFERRED"
             and threat_intel_verdict == IntelVerdict.CLEAN
-            and bool(provider_statuses)
-            and all(status in {"AVAILABLE_CLEAN", "AVAILABLE_FLAGGED"} for status in provider_statuses)
+            and bool(active_provider_statuses)
+            and all(status in {"AVAILABLE_CLEAN", "AVAILABLE_FLAGGED"} for status in active_provider_statuses)
         )
         if target_type == TargetType.MESSAGE:
             if not bundle.has_extracted_urls:
                 complete_evidence = bundle.has_complete_local_analysis
             else:
+                active_reports = [
+                    r for r in bundle.provider_reports if r.status != ProviderStatus.UNCONFIGURED
+                ]
                 inspected_intel_complete = (
                     not bundle.provider_reports
                     or (
-                        threat_intel_verdict == IntelVerdict.CLEAN
+                        bool(active_reports)
+                        and threat_intel_verdict == IntelVerdict.CLEAN
                         and all(
                             r.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
-                            for r in bundle.provider_reports
+                            for r in active_reports
                         )
                     )
                 )

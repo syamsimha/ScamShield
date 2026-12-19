@@ -1,24 +1,29 @@
 {
-  "model_id": "url_lexical_heuristic_reference_v1.0",
-  "model_version": "1.0.0",
-  "model_type": "HEURISTIC_BASELINE",
-  "training_status": "BLOCKED_PENDING_VERIFIED_DATASET",
-  "artifact_filename": "url_classifier_v1.json",
-  "sha256_checksum": "58a80fb822fd8a57f2f23c98b8dc69211dc5ac409d9c7ec5b0c7504e30e96963",
+  "model_id": "url_lexical_char_hybrid_lr_v2.0",
+  "model_version": "2.0.0",
+  "model_type": "SCIKIT_LEARN_LOGISTIC_HYBRID",
+  "training_status": "TRAINED_AND_EVALUATED",
+  "trained_at": "2026-12-19T11:31:12.976109+00:00",
+  "dataset_version": "public_urls_openphish_phishingdb_tranco_v2",
+  "artifact_filename": "url_classifier_v2.json",
+  "sha256_checksum": "e8f004b158f4499e55799f9609efc7e1412cd87c0e3deb87d4f68b735b42245e",
   "feature_count": 32,
+  "char_ngram_features": 6000,
   "supported_labels": [
     "BENIGN",
     "PHISHING",
     "MALICIOUS"
   ],
-  "provenance_disclosure": "Model weights are derived from architectural heuristics. This is an explicit HEURISTIC BASELINE and NOT an empirically trained ML model. Empirical model training is formally BLOCKED pending ingestion of verified external benchmark datasets.",
-  "artifact_integrity_notice": "SHA-256 checksum provides integrity validation only against accidental file corruption or tampering when the expected checksum is securely controlled by application code. It does not prevent adversary-controlled replacement if the host application environment is compromised.",
+  "provenance_disclosure": "Trained via scikit-learn StandardScaler + char_wb TF-IDF + LogisticRegression on deduplicated public URLs with domain-grouped holdout evaluation.",
   "evaluation_metrics": {
-    "status": "EVALUATION_BLOCKED_NO_EMPIRICAL_DATASET",
-    "precision": null,
-    "recall": null,
-    "f1_score": null,
-    "notice": "Zero fabricated or synthetic evaluation metrics are claimed."
+    "status": "EVALUATED",
+    "split_strategy": "domain_grouped_holdout_80_20",
+    "train_samples": 24108,
+    "test_samples": 5892,
+    "accuracy": 0.981,
+    "precision": 0.9755,
+    "recall": 0.9846,
+    "f1_score": 0.98,
+    "roc_auc": 0.9972
   }
 }
-

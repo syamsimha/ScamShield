@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { ThemeProvider } from './context/ThemeProvider';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppLayout } from './components/layout/AppLayout';
 import { NavSection } from './components/layout/types';
 import { ErrorBoundary } from './components/common';
@@ -8,35 +10,83 @@ import {
   ScannerView,
   HistoryView,
   AnalyticsView,
+  CommunityView,
+  AdminControlsView,
+  MyAccountView,
+  AuthView,
 } from './views';
 
 export const ScamShieldApp: React.FC = () => {
+  const { user, isLoading, isAuthenticated, isPasswordRecovery } = useAuth();
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
+
+  const role = (user?.role || 'USER').toUpperCase();
+  const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'OWNER';
+
+  // Protect admin route from direct navigation or role downgrade
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setActiveSection('overview');
+      return;
+    }
+    if (activeSection === 'security' && !isAdmin) {
+      setActiveSection('overview');
+    }
+  }, [isAuthenticated, isAdmin, activeSection]);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-surface-base text-content-primary flex flex-col items-center justify-center gap-3">
+        <div className="w-11 h-11 rounded-xl bg-brand/15 border border-brand/30 flex items-center justify-center animate-pulse">
+          <ShieldCheck className="w-6 h-6 text-brand" />
+        </div>
+        <p className="text-xs font-mono text-content-muted">Verifying secure session...</p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated || isPasswordRecovery) {
+    return <AuthView />;
+  }
+
+  const handleSelectSection = (section: NavSection) => {
+    if (section === 'security' && !isAdmin) {
+      setActiveSection('overview');
+      return;
+    }
+    setActiveSection(section);
+  };
 
   const renderActiveSection = () => {
     switch (activeSection) {
       case 'overview':
-        return <OverviewView onNavigateToScanner={() => setActiveSection('scanner')} />;
+        return <OverviewView onNavigateToScanner={() => handleSelectSection('scanner')} />;
       case 'scanner':
         return <ScannerView />;
       case 'history':
         return <HistoryView />;
       case 'analytics':
         return <AnalyticsView />;
+      case 'community':
+        return <CommunityView />;
+      case 'security':
+        return <AdminControlsView onNavigateHome={() => handleSelectSection('overview')} />;
+      case 'account':
+        return <MyAccountView />;
       default:
-        return <OverviewView onNavigateToScanner={() => setActiveSection('scanner')} />;
+        return <OverviewView onNavigateToScanner={() => handleSelectSection('scanner')} />;
     }
   };
 
   return (
     <AppLayout
       activeSection={activeSection}
-      onSelectSection={setActiveSection}
+      onSelectSection={handleSelectSection}
     >
       <ErrorBoundary
         key={activeSection}
         componentName={`${activeSection.charAt(0).toUpperCase() + activeSection.slice(1)} Module`}
-        onNavigateHome={() => setActiveSection('overview')}
+        onNavigateHome={() => handleSelectSection('overview')}
       >
         {renderActiveSection()}
       </ErrorBoundary>
@@ -47,7 +97,9 @@ export const ScamShieldApp: React.FC = () => {
 export const App: React.FC = () => {
   return (
     <ThemeProvider defaultTheme="dark">
-      <ScamShieldApp />
+      <AuthProvider>
+        <ScamShieldApp />
+      </AuthProvider>
     </ThemeProvider>
   );
 };

@@ -2,7 +2,7 @@
 
 import ipaddress
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel, Field, field_validator
 from app.schemas.common import OptionalDomainIntel
@@ -212,4 +212,62 @@ class URLScanResponse(BaseModel):
         description="Total passive scan pipeline latency in milliseconds",
         examples=[412],
     )
+
+
+class URLBatchScanRequest(BaseModel):
+    """Batch passive link inspection request used by the browser extension."""
+
+    urls: List[str] = Field(
+        ...,
+        min_length=1,
+        max_length=50,
+        description="Candidate URLs extracted from the current browser page.",
+    )
+    page_url: Optional[str] = Field(
+        default=None,
+        max_length=2048,
+        description="Optional active page URL where links were collected.",
+    )
+
+    @field_validator("urls", mode="before")
+    @classmethod
+    def validate_urls_list(cls, values: object) -> List[str]:
+        if not isinstance(values, list):
+            raise ValueError("urls must be a list of strings.")
+        cleaned = [str(item).strip() for item in values if isinstance(item, str) and item.strip()]
+        if not cleaned:
+            raise ValueError("At least one non-empty URL is required.")
+        return cleaned[:50]
+
+
+class URLBatchScanItem(BaseModel):
+    """Per-link outcome in a page-link batch inspection."""
+
+    url: str
+    canonical_url: Optional[str] = None
+    target_domain: Optional[str] = None
+    status: Literal["ANALYZED", "BLOCKED_SSRF", "MALFORMED", "ERROR"]
+    verdict: Optional[Verdict] = None
+    risk_score: Optional[int] = Field(default=None, ge=0, le=100)
+    confidence_level: Optional[ConfidenceLevel] = None
+    threat_intel_verdict: Optional[IntelVerdict] = None
+    reasoning_summary: Optional[str] = None
+    findings: List[ThreatFinding] = Field(default_factory=list)
+    error_reason: Optional[str] = None
+
+
+class URLBatchScanResponse(BaseModel):
+    """Aggregated page-link scan response returned within the interactive budget."""
+
+    scan_id: str
+    scanned_at: str
+    page_url: Optional[str] = None
+    total_links: int = Field(ge=0)
+    malicious_count: int = Field(ge=0)
+    suspicious_count: int = Field(ge=0)
+    safe_count: int = Field(ge=0)
+    unverified_count: int = Field(ge=0)
+    blocked_count: int = Field(ge=0)
+    results: List[URLBatchScanItem] = Field(default_factory=list)
+    execution_time_ms: int = Field(ge=0)
 

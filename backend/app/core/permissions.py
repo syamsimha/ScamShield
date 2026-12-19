@@ -26,6 +26,17 @@ ROLE_PERMISSIONS: Dict[UserRole, Set[Permission]] = {
         Permission.ADMIN_READ,
         Permission.ADMIN_OPERATIONS,
     },
+    UserRole.SUPER_ADMIN: {
+        Permission.SCAN_EXECUTE,
+        Permission.HISTORY_READ_OWN,
+        Permission.ANALYTICS_READ_OWN,
+        Permission.ADMIN_READ,
+        Permission.ADMIN_OPERATIONS,
+        Permission.OWNER_OPERATIONS,
+        Permission.ADMIN_INVITE,
+        Permission.ROLE_ASSIGN,
+        Permission.ADMIN_REVOKE,
+    },
     UserRole.OWNER: {
         Permission.SCAN_EXECUTE,
         Permission.HISTORY_READ_OWN,
@@ -54,6 +65,11 @@ def has_permission(principal: AuthenticatedPrincipal, permission: Permission) ->
     return permission in allowed_permissions
 
 
+def is_super_admin_role(role: UserRole) -> bool:
+    """Return True if role holds root owner / SUPER_ADMIN authority."""
+    return role in (UserRole.SUPER_ADMIN, UserRole.OWNER)
+
+
 def can_modify_role(
     actor: AuthenticatedPrincipal,
     target_current_role: UserRole,
@@ -62,19 +78,19 @@ def can_modify_role(
     """Verify whether the actor is authorized to modify another user's role.
 
     Rules:
-    - Only OWNER can modify or assign roles.
+    - Only SUPER_ADMIN (or legacy OWNER) can modify or assign roles.
     - ADMIN cannot modify roles or invite other ADMINs.
     - USER cannot modify roles.
-    - No one can create another OWNER through routine assignment.
+    - No one can create another SUPER_ADMIN/OWNER through routine assignment.
     """
     if not actor.is_authenticated or actor.account_status != AccountStatus.ACTIVE:
         return False
 
-    if actor.role != UserRole.OWNER:
+    if not is_super_admin_role(actor.role):
         return False
 
-    # Prevent routine privilege escalation to OWNER
-    if target_new_role == UserRole.OWNER:
+    # Prevent routine privilege escalation to SUPER_ADMIN / OWNER
+    if is_super_admin_role(target_new_role):
         return False
 
     return True
@@ -91,12 +107,12 @@ def validate_role_assignment(
     if not actor.is_authenticated:
         raise ForbiddenException("Authentication required to perform role assignment.")
 
-    if actor.role != UserRole.OWNER:
+    if not is_super_admin_role(actor.role):
         raise ForbiddenException(
             "Access forbidden: Only the system OWNER has authority to assign or modify application roles."
         )
 
-    if target_new_role == UserRole.OWNER:
+    if is_super_admin_role(target_new_role):
         raise ForbiddenException(
             "Access forbidden: The OWNER role cannot be assigned via administrative invitation or assignment."
         )

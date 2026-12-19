@@ -25,8 +25,14 @@ from app.core.middleware import (
 )
 from app.db.connection import DatabaseManager
 from app.db.repository import ScanRepository
+from app.services.auth_service import AuthService
+from app.services.community_service import CommunityService, TrendingFeedScheduler
+from app.services.inspection_orchestrator import InspectionOrchestrator
+from app.services.telegram_bot import TelegramBotService, TelegramPollingScheduler
 from app.services.threat_intel.aggregator import ThreatIntelAggregator
+from app.services.threat_intel.base import is_valid_credential_value
 from app.services.threat_intel.cache import ThreatIntelCache
+from app.services.threat_intel.local_feed_store import CommunityFeedScheduler
 
 logger = logging.getLogger("scamshield.main")
 
@@ -50,9 +56,57 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         cache=ThreatIntelCache(default_ttl_hours=settings.INTEL_CACHE_TTL_HOURS),
         repository=ScanRepository(app.state.database),
     )
+    app.state.feed_scheduler = None
+    if settings.THREAT_FEED_AUTO_REFRESH and not settings.is_testing:
+        app.state.feed_scheduler = CommunityFeedScheduler(
+            app.state.threat_intel.feed_store,
+            settings,
+        )
+        app.state.feed_scheduler.start()
+
+    app.state.auth_service = AuthService(settings=settings)
+    app.state.community_service = CommunityService(settings=settings)
+    app.state.trending_scheduler = None
+    if settings.TRENDING_FEED_AUTO_REFRESH and not settings.is_testing:
+        app.state.trending_scheduler = TrendingFeedScheduler(
+            app.state.community_service,
+            app.state.database,
+            app.state.threat_intel,
+            settings,
+        )
+        app.state.trending_scheduler.start()
+
+    app.state.telegram_polling = None
+    if (
+        settings.TELEGRAM_AUTO_POLL
+        and not settings.is_testing
+        and is_valid_credential_value(settings.TELEGRAM_BOT_TOKEN)
+        and not (settings.TELEGRAM_WEBHOOK_SECRET and settings.TELEGRAM_WEBHOOK_SECRET.strip())
+    ):
+        repo = ScanRepository(app.state.database)
+        tg_bot = TelegramBotService(
+            settings=settings,
+            orchestrator=InspectionOrchestrator(
+                threat_intel=app.state.threat_intel,
+                settings=settings,
+                repository=repo,
+            ),
+            community_service=app.state.community_service,
+            repository=repo,
+            feed_store=app.state.threat_intel.feed_store,
+        )
+        app.state.telegram_bot = tg_bot
+        app.state.telegram_polling = TelegramPollingScheduler(tg_bot, settings)
+        app.state.telegram_polling.start()
 
     yield
 
+    if app.state.telegram_polling is not None:
+        await app.state.telegram_polling.stop()
+    if app.state.trending_scheduler is not None:
+        await app.state.trending_scheduler.stop()
+    if app.state.feed_scheduler is not None:
+        await app.state.feed_scheduler.stop()
     await app.state.database.stop()
     logger.info("Shutting down ScamShield AI Backend gracefully.")
 
@@ -87,7 +141,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=app_settings.CORS_ORIGINS,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=[
             "Content-Type",
             "Authorization",

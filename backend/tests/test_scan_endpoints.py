@@ -10,7 +10,7 @@ from app.core.dependencies import require_authenticated_user
 from app.core.scan_rate_limit import scan_rate_limiter
 from app.main import create_application
 from app.schemas.auth import AuthenticatedPrincipal
-from app.schemas.enums import ProviderStatus
+from app.schemas.enums import IntelVerdict, ProviderStatus
 from app.schemas.ml_analysis import URLMLAnalysis
 from app.schemas.threat_intelligence import ProviderReport
 from app.services import inspection_orchestrator as inspection_module
@@ -229,7 +229,8 @@ def test_message_preview_masks_otp_phone_and_upi(client, caplog):
     assert "scammer@oksbi" not in response.text
     assert "482910" not in caplog.text and "9876543210" not in caplog.text
     assert "scammer@oksbi" not in caplog.text
-    assert body["ml_analysis"]["evaluation_metadata"]["status"] == "NOT_CONFIGURED"
+    assert body["ml_analysis"]["evaluation_metadata"]["status"] == "INFERRED"
+    assert body["ml_analysis"]["evaluation_metadata"]["training_status"] == "TRAINED_AND_EVALUATED"
 
 
 def test_message_internal_error_does_not_echo_content(client, monkeypatch):
@@ -276,5 +277,123 @@ def test_scan_rate_limit_uses_existing_setting():
             "/api/v1/scan/message", json={"message_text": "Another normal message."}
         )
     assert first.status_code == 200
+    assert second.status_code == 429
+    assert second.json()["error_code"] == "RATE_LIMITED"
+
+
+def test_batch_url_scan_deduplicates_isolates_ssrf_and_flags_malicious(monkeypatch):
+    monkeypatch.setattr(inspection_module, "URLClassifierService", lambda: StubClassifier())
+
+    class BatchIntelStub:
+        async def inspect_url(self, target, deadline_seconds=None):
+            if "evil-phish" in target:
+                return [
+                    ProviderReport(
+                        provider_name="OpenPhish",
+                        status=ProviderStatus.AVAILABLE_FLAGGED,
+                        source_verdict=IntelVerdict.MALICIOUS,
+                        threat_details="Known phishing URL",
+                    ),
+                    ProviderReport(
+                        provider_name="URLhaus",
+                        status=ProviderStatus.AVAILABLE_CLEAN,
+                    ),
+                ]
+            return [
+                ProviderReport(
+                    provider_name="OpenPhish",
+                    status=ProviderStatus.AVAILABLE_CLEAN,
+                ),
+                ProviderReport(
+                    provider_name="URLhaus",
+                    status=ProviderStatus.AVAILABLE_CLEAN,
+                ),
+            ]
+
+    application = create_application(Settings(ENVIRONMENT="test", RATE_LIMIT_PER_MINUTE=100))
+    application.dependency_overrides[require_authenticated_user] = lambda: AuthenticatedPrincipal(
+        user_id="batch-test-user"
+    )
+
+    with TestClient(application) as batch_client:
+        application.state.threat_intel = BatchIntelStub()
+        response = batch_client.post(
+            "/api/v1/scan/url/batch",
+            json={
+                "page_url": "https://portal.example.org/login?token=secretvalue",
+                "urls": [
+                    "https://docs.python.org/",
+                    "https://docs.python.org/",
+                    "https://evil-phish.com/verify?session=topsecret",
+                    "http://127.0.0.1/admin",
+                    "http://[invalid",
+                ],
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total_links"] == 4
+    assert payload["safe_count"] == 1
+    assert payload["malicious_count"] == 2  # malicious feed + BLOCKED_SSRF
+    assert payload["blocked_count"] == 1
+    assert payload["unverified_count"] == 1  # malformed URL
+    assert "secretvalue" not in (payload["page_url"] or "")
+    by_status = {item["status"]: item for item in payload["results"]}
+    assert by_status["BLOCKED_SSRF"]["verdict"] == "MALICIOUS"
+    assert by_status["MALFORMED"]["verdict"] is None
+    malicious_items = [
+        item for item in payload["results"] if item["status"] == "ANALYZED" and item["verdict"] == "MALICIOUS"
+    ]
+    assert len(malicious_items) == 1
+    assert "topsecret" not in malicious_items[0]["url"]
+
+
+def test_batch_url_scan_caps_urls_and_enforces_rate_limit_and_auth():
+    scan_rate_limiter.reset()
+    application = create_application(
+        Settings(
+            ENVIRONMENT="test",
+            ALLOW_UNAUTHENTICATED_DEMO=False,
+            RATE_LIMIT_PER_MINUTE=100,
+        )
+    )
+    with TestClient(application) as unauth_client:
+        unauth_resp = unauth_client.post(
+            "/api/v1/scan/url/batch",
+            json={"urls": ["https://docs.python.org/"]},
+        )
+    assert unauth_resp.status_code == 401
+
+    scan_rate_limiter.reset()
+    limited_app = create_application(
+        Settings(
+            ENVIRONMENT="test",
+            RATE_LIMIT_PER_MINUTE=1,
+            MAX_BATCH_EXTENSION_URLS=3,
+        )
+    )
+    limited_app.dependency_overrides[require_authenticated_user] = lambda: AuthenticatedPrincipal(
+        user_id="batch-limit-user"
+    )
+    with TestClient(limited_app) as limited_client:
+        limited_app.state.threat_intel = StubThreatIntel()
+        first = limited_client.post(
+            "/api/v1/scan/url/batch",
+            json={
+                "urls": [
+                    "https://a.example.org/",
+                    "https://b.example.org/",
+                    "https://c.example.org/",
+                    "https://d.example.org/",
+                ]
+            },
+        )
+        second = limited_client.post(
+            "/api/v1/scan/url/batch",
+            json={"urls": ["https://a.example.org/"]},
+        )
+    assert first.status_code == 200
+    assert first.json()["total_links"] == 3
     assert second.status_code == 429
     assert second.json()["error_code"] == "RATE_LIMITED"

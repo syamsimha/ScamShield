@@ -8,10 +8,33 @@ import {
   HistoryDetailResponse,
   AnalyticsOverviewResponse,
   HealthResponse,
+  MLHealthResponse,
+  ReportsOverviewResponse,
+  ScamReportCreateRequest,
+  ScamReportItem,
+  TrendingFeedResponse,
+  QuizSessionResponse,
+  QuizSubmissionRequest,
+  QuizSubmissionResponse,
+  TelegramBotStatusResponse,
+  AuthSessionResponse,
+  AuthMeResponse,
+  DemoLoginResponse,
+  AdminReportRecord,
+  AdminReportsResponse,
+  AdminCreateUserPayload,
+  AdminUserRecord,
+  AdminUsersListResponse,
+  AuditLogsResponse,
   APIErrorResponse,
   ScanServiceError,
 } from '../types/scan';
-import { clearAccessToken, getAccessToken } from './authSession.ts';
+import {
+  clearAccessToken,
+  getAccessToken,
+  setAccessToken,
+  setAuthSessionProfile,
+} from './authSession.ts';
 
 export { clearAccessToken, setAccessToken } from './authSession.ts';
 
@@ -208,4 +231,182 @@ export const fetchAnalyticsOverview = async (): Promise<AnalyticsOverviewRespons
 
 export const fetchHealth = async (): Promise<HealthResponse> => {
   return executeGetRequest<HealthResponse>('/health');
+};
+
+export const fetchMLHealth = async (): Promise<MLHealthResponse> => {
+  return executeGetRequest<MLHealthResponse>('/health/ml');
+};
+
+export const fetchCommunityReports = async (limit = 50): Promise<ReportsOverviewResponse> => {
+  return executeGetRequest<ReportsOverviewResponse>(`/community/reports?limit=${limit}`);
+};
+
+export const submitCommunityReport = async (
+  payload: ScamReportCreateRequest,
+): Promise<ScamReportItem> => {
+  return executeScanRequest<ScamReportItem>('/community/reports', payload);
+};
+
+export const fetchTrendingFeed = async (): Promise<TrendingFeedResponse> => {
+  return executeGetRequest<TrendingFeedResponse>('/community/trending');
+};
+
+export const refreshTrendingFeed = async (): Promise<TrendingFeedResponse> => {
+  return executeScanRequest<TrendingFeedResponse>('/community/trending/refresh', {});
+};
+
+export const fetchAwarenessQuiz = async (): Promise<QuizSessionResponse> => {
+  return executeGetRequest<QuizSessionResponse>('/community/quiz');
+};
+
+export const submitAwarenessQuiz = async (
+  payload: QuizSubmissionRequest,
+): Promise<QuizSubmissionResponse> => {
+  return executeScanRequest<QuizSubmissionResponse>('/community/quiz/submit', payload);
+};
+
+export const fetchTelegramStatus = async (): Promise<TelegramBotStatusResponse> => {
+  return executeGetRequest<TelegramBotStatusResponse>('/telegram/status');
+};
+
+export const registerUserAccount = async (payload: {
+  email: string;
+  full_name: string;
+  password: string;
+}): Promise<AuthSessionResponse> => {
+  const res = await executeScanRequest<AuthSessionResponse>('/auth/register', payload);
+  setAccessToken(res.access_token);
+  setAuthSessionProfile({
+    userId: res.user.user_id,
+    email: res.user.email,
+    fullName: res.user.full_name,
+    role: res.user.role,
+  });
+  return res;
+};
+
+export const loginWithPassword = async (payload: {
+  email: string;
+  password: string;
+}): Promise<AuthSessionResponse> => {
+  const res = await executeScanRequest<AuthSessionResponse>('/auth/login', payload);
+  setAccessToken(res.access_token);
+  setAuthSessionProfile({
+    userId: res.user.user_id,
+    email: res.user.email,
+    fullName: res.user.full_name,
+    role: res.user.role,
+  });
+  return res;
+};
+
+export const demoRoleLogin = async (role: 'USER' | 'ADMIN'): Promise<DemoLoginResponse> => {
+  const res = await executeScanRequest<DemoLoginResponse>('/auth/demo-login', { role });
+  setAccessToken(res.access_token);
+  setAuthSessionProfile({
+    userId: res.user_id ?? null,
+    email: res.email ?? null,
+    fullName: res.full_name ?? null,
+    role: res.role ?? role,
+  });
+  return res;
+};
+
+export const logoutSession = (): void => {
+  clearAccessToken();
+};
+
+const executePatchRequest = async <T>(path: string, body: unknown): Promise<T> => {
+  const baseUrl = getApiBaseUrl().replace(/\/+$/, '');
+  const targetUrl = `${baseUrl}${path}`;
+  const response = await fetch(targetUrl, {
+    method: 'PATCH',
+    headers: getAuthHeaders(true),
+    body: JSON.stringify(body),
+  });
+
+  if (response.status === 401) {
+    clearAccessToken();
+  }
+  if (!response.ok) {
+    let errorData: APIErrorResponse | null = null;
+    try {
+      errorData = (await response.json()) as APIErrorResponse;
+    } catch {
+      errorData = null;
+    }
+    throw new ScanServiceError(
+      errorData?.message || `HTTP ${response.status} failed`,
+      errorData?.error_code || `HTTP_${response.status}`,
+      response.status,
+      errorData?.details,
+    );
+  }
+  return (await response.json()) as T;
+};
+
+export const fetchAuthMe = async (): Promise<AuthMeResponse> => {
+  return executeGetRequest<AuthMeResponse>('/auth/me');
+};
+
+export const updateOwnProfile = async (fullName: string): Promise<AuthMeResponse> => {
+  return executePatchRequest<AuthMeResponse>('/auth/profile', { full_name: fullName });
+};
+
+export const fetchAdminUsers = async (params?: {
+  search?: string;
+  role?: string;
+  account_status?: string;
+}): Promise<AdminUsersListResponse> => {
+  const qs = new URLSearchParams();
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  if (params?.role?.trim()) qs.set('role', params.role.trim());
+  if (params?.account_status?.trim()) qs.set('account_status', params.account_status.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return executeGetRequest<AdminUsersListResponse>(`/admin/users${suffix}`);
+};
+
+export const createAdminUser = async (
+  payload: AdminCreateUserPayload,
+): Promise<AdminUserRecord> => {
+  return executeScanRequest<AdminUserRecord>('/admin/users', payload);
+};
+
+export const updateAdminUserStatus = async (
+  userId: string,
+  accountStatus: 'ACTIVE' | 'SUSPENDED',
+): Promise<AdminUserRecord> => {
+  return executePatchRequest<AdminUserRecord>(
+    `/admin/users/${encodeURIComponent(userId)}/status`,
+    { account_status: accountStatus },
+  );
+};
+
+export const updateAdminUserRole = async (
+  userId: string,
+  role: 'USER' | 'ADMIN',
+): Promise<AdminUserRecord> => {
+  return executePatchRequest<AdminUserRecord>(
+    `/admin/users/${encodeURIComponent(userId)}/role`,
+    { role },
+  );
+};
+
+export const fetchAdminReports = async (limit = 100): Promise<AdminReportsResponse> => {
+  return executeGetRequest<AdminReportsResponse>(`/admin/reports?limit=${limit}`);
+};
+
+export const fetchAdminAuditLogs = async (limit = 50): Promise<AuditLogsResponse> => {
+  return executeGetRequest<AuditLogsResponse>(`/admin/audit-logs?limit=${limit}`);
+};
+
+export const moderateReportStatus = async (
+  reportId: string,
+  statusValue: 'SUBMITTED' | 'UNDER_REVIEW' | 'VERIFIED' | 'DISMISSED',
+  note?: string,
+): Promise<AdminReportRecord> => {
+  return executePatchRequest<AdminReportRecord>(
+    `/admin/reports/${encodeURIComponent(reportId)}/status`,
+    { status: statusValue, note },
+  );
 };

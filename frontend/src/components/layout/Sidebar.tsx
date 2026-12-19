@@ -6,6 +6,7 @@ import {
   X,
 } from 'lucide-react';
 import { NavSection, NAVIGATION_ITEMS } from './types';
+import { useAuth } from '../../context/AuthContext';
 
 export interface SidebarProps {
   activeSection: NavSection;
@@ -26,6 +27,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   gatewayStatus = 'checking',
 }) => {
+  const { user } = useAuth();
+  const role = (user?.role || 'USER').toUpperCase();
+  const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'OWNER';
+  const visibleItems = NAVIGATION_ITEMS.filter((item) => !item.adminOnly || isAdmin);
   return (
     <>
       {/* Mobile Backdrop Overlay */}
@@ -92,7 +97,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
 
             <ul className="space-y-1">
-              {NAVIGATION_ITEMS.map((item) => {
+              {visibleItems.map((item) => {
                 const IconComponent = item.icon;
                 const isActive = activeSection === item.id;
 

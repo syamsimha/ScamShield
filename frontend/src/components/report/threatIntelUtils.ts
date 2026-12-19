@@ -25,6 +25,8 @@ const ERROR_EXPLANATIONS: Record<string, string> = {
   BAD_REQUEST_HTTP_400: 'Provider rejected lookup format (HTTP 400).',
   RATE_LIMITED_HTTP_429: 'Rate limit reached (HTTP 429); cooldown activated.',
   RATE_LIMITED_HTTP_509: 'PhishTank rate threshold exceeded (HTTP 509); cooldown activated.',
+  FEED_NOT_LOADED: 'Community threat feed has not initialized yet; cannot assume safe.',
+  FEED_STALE: 'Cached community feed is stale beyond the freshness window; retained for positive matches only.',
 };
 
 export function resolveProviderVerdict(report: ProviderReport): IntelVerdict {
@@ -161,6 +163,19 @@ export function extractSafeEvidenceTags(report: ProviderReport): string[] {
     tags.push(`Cooldown: ${ev.retry_after_seconds}s`);
   }
 
+  if (typeof ev.feed_availability === 'string' && ev.feed_availability) {
+    tags.push(`Feed: ${ev.feed_availability}`);
+  }
+
+  if (typeof ev.entry_count === 'number' && ev.entry_count > 0) {
+    tags.push(`Feed Entries: ${ev.entry_count}`);
+  }
+
+  if (typeof ev.cache_age_seconds === 'number') {
+    const mins = Math.round(ev.cache_age_seconds / 60);
+    tags.push(mins >= 60 ? `Feed Age: ${Math.round(mins / 60)}h` : `Feed Age: ${mins}m`);
+  }
+
   return tags;
 }
 
@@ -246,4 +261,20 @@ export function getExtractedUrlStatusMeta(
         summary: 'An inspection failure prevented verification; cannot assume safe.',
       };
   }
+}
+
+export function isInformationalMLBaseline(
+  evaluationMetadata?: Record<string, unknown> | null
+): boolean {
+  if (!evaluationMetadata) return false;
+  const provenance =
+    typeof evaluationMetadata.provenance === 'string' ? evaluationMetadata.provenance : null;
+  const trainingStatus =
+    typeof evaluationMetadata.training_status === 'string'
+      ? evaluationMetadata.training_status
+      : null;
+  return (
+    provenance === 'HEURISTIC_BASELINE' ||
+    trainingStatus === 'BLOCKED_PENDING_VERIFIED_DATASET'
+  );
 }
