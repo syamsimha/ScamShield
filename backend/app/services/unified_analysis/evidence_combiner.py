@@ -19,9 +19,14 @@ class EvidenceBundle:
     evidence_status: Dict[str, str] = field(default_factory=dict)
     lexical_feature_count: int = 0
     ml_probability: Optional[float] = None
+    ml_is_informational_only: bool = False
     message_score: Optional[int] = None
     has_complete_local_analysis: bool = False
     ssrf_blocked: bool = False
+    has_extracted_urls: bool = False
+    url_lexical_complete: bool = True
+    url_ml_complete: bool = True
+    has_url_pipeline_failures: bool = False
 
 
 class EvidenceCombiner:
@@ -35,6 +40,13 @@ class EvidenceCombiner:
         ml_analysis: Optional[URLMLAnalysis] = None,
         provider_reports: Optional[Sequence[ProviderReport]] = None,
         message_analysis: Optional[MessageAnalysisResult] = None,
+        additional_findings: Optional[Sequence[ThreatFinding]] = None,
+        has_extracted_urls: bool = False,
+        url_lexical_complete: bool = True,
+        url_ml_complete: bool = True,
+        has_url_pipeline_failures: bool = False,
+        extracted_urls_status: Optional[str] = None,
+        ssrf_blocked_override: bool = False,
     ) -> EvidenceBundle:
         bundle = EvidenceBundle()
 
@@ -72,14 +84,23 @@ class EvidenceCombiner:
                         raw_evidence={rule_name: True},
                     ))
             if url_features.suspicious_token_count:
+                token_severity = (
+                    FindingSeverity.HIGH
+                    if url_features.suspicious_token_count >= 4
+                    else (
+                        FindingSeverity.MEDIUM
+                        if url_features.suspicious_token_count >= 2
+                        else FindingSeverity.LOW
+                    )
+                )
                 bundle.findings.append(ThreatFinding(
                     category=EvidenceCategory.HEURISTIC,
                     rule_name="SUSPICIOUS_URL_TOKENS",
-                    severity=FindingSeverity.LOW if url_features.suspicious_token_count == 1 else FindingSeverity.MEDIUM,
+                    severity=token_severity,
                     title="Suspicious URL keyword patterns",
                     description="Static lexical analysis found suspicious keyword patterns in the URL.",
                     source="Static URL Feature Extractor",
-                    confidence="LOW",
+                    confidence="MEDIUM" if url_features.suspicious_token_count >= 2 else "LOW",
                     raw_evidence={"suspicious_token_count": url_features.suspicious_token_count},
                 ))
             bundle.lexical_feature_count = len(url_features.to_dict())
@@ -88,20 +109,46 @@ class EvidenceCombiner:
         if ml_analysis is not None:
             metadata = ml_analysis.evaluation_metadata or {}
             status = str(metadata.get("status", "AVAILABLE" if ml_analysis.threat_probability is not None else "UNAVAILABLE"))
+            is_untrained_baseline = (
+                metadata.get("training_status") == "BLOCKED_PENDING_VERIFIED_DATASET"
+                or metadata.get("provenance") == "HEURISTIC_BASELINE"
+                or metadata.get("model_type") == "HEURISTIC_BASELINE"
+            )
             bundle.evidence_status["url_ml"] = status
             bundle.ml_probability = ml_analysis.threat_probability
+            bundle.ml_is_informational_only = is_untrained_baseline
             prediction = (ml_analysis.prediction or "").upper()
             if ml_analysis.threat_probability is not None and prediction not in {"", "BENIGN", "CLEAN"}:
-                bundle.findings.append(ThreatFinding(
-                    category=EvidenceCategory.ML,
-                    rule_name="URL_ML_" + prediction,
-                    severity=FindingSeverity.HIGH if ml_analysis.threat_probability >= 0.85 else FindingSeverity.MEDIUM,
-                    title="URL classifier flagged a risk pattern",
-                    description="The URL lexical classifier produced a non-benign prediction; this is heuristic evidence, not a probability of fraud.",
-                    source=ml_analysis.model_id or "URL lexical classifier",
-                    confidence="MEDIUM",
-                    raw_evidence={"prediction": prediction, "threat_probability": ml_analysis.threat_probability},
-                ))
+                if is_untrained_baseline:
+                    bundle.findings.append(ThreatFinding(
+                        category=EvidenceCategory.ML,
+                        rule_name="URL_HEURISTIC_BASELINE_" + prediction,
+                        severity=FindingSeverity.INFO,
+                        title="Informational heuristic baseline pattern note",
+                        description=(
+                            "The untrained heuristic URL baseline flagged lexical similarity; this signal is preserved "
+                            "as informational evidence only and cannot establish a SUSPICIOUS or MALICIOUS verdict alone."
+                        ),
+                        source=ml_analysis.model_id or "URL heuristic baseline",
+                        confidence="LOW",
+                        raw_evidence={
+                            "prediction": prediction,
+                            "threat_probability": ml_analysis.threat_probability,
+                            "provenance": metadata.get("provenance", "HEURISTIC_BASELINE"),
+                            "training_status": metadata.get("training_status", "BLOCKED_PENDING_VERIFIED_DATASET"),
+                        },
+                    ))
+                else:
+                    bundle.findings.append(ThreatFinding(
+                        category=EvidenceCategory.ML,
+                        rule_name="URL_ML_" + prediction,
+                        severity=FindingSeverity.HIGH if ml_analysis.threat_probability >= 0.85 else FindingSeverity.MEDIUM,
+                        title="URL classifier flagged a risk pattern",
+                        description="The URL lexical classifier produced a non-benign prediction; this is heuristic evidence, not a probability of fraud.",
+                        source=ml_analysis.model_id or "URL lexical classifier",
+                        confidence="MEDIUM",
+                        raw_evidence={"prediction": prediction, "threat_probability": ml_analysis.threat_probability},
+                    ))
 
         bundle.provider_reports = list(provider_reports or [])
         if provider_reports is not None:
@@ -140,5 +187,17 @@ class EvidenceCombiner:
                     confidence="MEDIUM",
                     raw_evidence={"matched_phrases": indicator.matched_phrases},
                 ))
+
+        if additional_findings:
+            bundle.findings.extend(additional_findings)
+
+        bundle.has_extracted_urls = bool(has_extracted_urls)
+        bundle.url_lexical_complete = bool(url_lexical_complete)
+        bundle.url_ml_complete = bool(url_ml_complete)
+        bundle.has_url_pipeline_failures = bool(has_url_pipeline_failures)
+        if ssrf_blocked_override:
+            bundle.ssrf_blocked = True
+        if extracted_urls_status is not None:
+            bundle.evidence_status["extracted_urls"] = extracted_urls_status
 
         return bundle

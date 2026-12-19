@@ -16,7 +16,7 @@ def test_default_config_values():
     assert "http://localhost:5173" in settings.CORS_ORIGINS
     assert settings.RATE_LIMIT_PER_MINUTE == 30
     assert settings.INTEL_TIMEOUT_SECONDS == 2.5
-    assert settings.TOTAL_SCAN_TIMEOUT_SECONDS == 6.0
+    assert settings.TOTAL_SCAN_TIMEOUT_SECONDS == 9.0
 
 
 def test_valid_environment_values():

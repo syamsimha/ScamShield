@@ -1,11 +1,12 @@
 """Schemas for multilingual message inspection requests and forensic responses."""
 
-from typing import List, Optional
+from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 from app.schemas.common import UserGuidance, create_safe_preview
-from app.schemas.enums import ConfidenceLevel, Verdict
+from app.schemas.enums import ConfidenceLevel, IntelVerdict, Verdict
 from app.schemas.evidence import ThreatFinding
-from app.schemas.ml_analysis import MessageMLAnalysis
+from app.schemas.ml_analysis import MessageMLAnalysis, URLMLAnalysis
+from app.schemas.threat_intelligence import ProviderReport
 
 
 class MessageScanRequest(BaseModel):
@@ -75,6 +76,65 @@ class MessageScanRequest(BaseModel):
         return self.__repr__()
 
 
+class ExtractedURLReport(BaseModel):
+    """Per-URL passive inspection result extracted from message text."""
+
+    original_url: str = Field(
+        ...,
+        description="Privacy-sanitized representation of the extracted URL candidate",
+    )
+    canonical_url: Optional[str] = Field(
+        default=None,
+        description="Privacy-sanitized canonical URL when normalization succeeded",
+    )
+    target_domain: Optional[str] = Field(
+        default=None,
+        description="Normalized ASCII hostname when available",
+    )
+    status: Literal["ANALYZED", "BLOCKED_SSRF", "MALFORMED", "ERROR", "SKIPPED_LIMIT"] = Field(
+        ...,
+        description="Execution status for this extracted URL",
+    )
+    verdict: Optional[Verdict] = Field(
+        default=None,
+        description="Individual URL inspection verdict when analyzed or blocked",
+    )
+    risk_score: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Individual URL risk score (null if incomplete/unverified or skipped)",
+    )
+    threat_intel_verdict: Optional[IntelVerdict] = Field(
+        default=None,
+        description="Combined external threat-intelligence verdict for this URL",
+    )
+    intel_lookup_sanitized: bool = Field(
+        default=False,
+        description="True when credentials, fragments, or sensitive query parameters were redacted",
+    )
+    intel_sanitization_note: Optional[str] = Field(
+        default=None,
+        description="Disclosure when the extracted URL was sanitized before external inspection",
+    )
+    threat_intelligence: List[ProviderReport] = Field(
+        default_factory=list,
+        description="Per-provider passive threat intelligence results for this URL",
+    )
+    findings: List[ThreatFinding] = Field(
+        default_factory=list,
+        description="Forensic findings derived from normalizing and scanning this URL",
+    )
+    ml_analysis: Optional[URLMLAnalysis] = Field(
+        default=None,
+        description="URL lexical classifier assessment kept separate from threat intelligence",
+    )
+    error_reason: Optional[str] = Field(
+        default=None,
+        description="Sanitized reason if the URL was blocked, malformed, errored, or capped",
+    )
+
+
 class MessageScanResponse(BaseModel):
     """Complete forensic inspection report for suspicious message text."""
 
@@ -100,8 +160,36 @@ class MessageScanResponse(BaseModel):
     )
     extracted_urls: List[str] = Field(
         default_factory=list,
-        description="List of URLs passively parsed from the message body",
+        description="List of sanitized URLs passively parsed from the message body",
         examples=[["http://sbi-kyc-fix.xyz"]],
+    )
+    extracted_url_reports: List[ExtractedURLReport] = Field(
+        default_factory=list,
+        description="Per-URL passive normalization, SSRF, ML, and threat-intelligence results",
+    )
+    threat_intelligence: List[ProviderReport] = Field(
+        default_factory=list,
+        description="Threat-intelligence provider reports collected across extracted URLs",
+    )
+    threat_intel_verdict: Optional[IntelVerdict] = Field(
+        default=None,
+        description="Aggregated threat-intelligence verdict across inspected extracted URLs",
+    )
+    intel_lookup_sanitized: bool = Field(
+        default=False,
+        description="True when sensitive URL parameters, credentials, or fragments were redacted",
+    )
+    intel_sanitization_note: Optional[str] = Field(
+        default=None,
+        description="Disclosure when external URL lookups received sanitized targets",
+    )
+    reasoning_summary: Optional[str] = Field(
+        default=None,
+        description="Non-deceptive summary of message indicators, extracted URL checks, and component availability",
+    )
+    evidence_status: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Per-component availability and completion statuses",
     )
     verdict: Verdict = Field(
         ...,

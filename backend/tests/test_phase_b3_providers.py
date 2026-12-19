@@ -564,6 +564,246 @@ class TestProviderResilienceAndCooldown:
         assert r_miss.source_verdict == IntelVerdict.PROVIDER_UNAVAILABLE
         assert r_miss.error_category == "INVALID_PROVIDER_QUERY_STATUS"
 
+    @pytest.mark.asyncio
+    async def test_phishtank_unauthenticated_headers_string_flags_rate_limit_and_failures(self):
+        from urllib.parse import parse_qs
+
+        captured_unauth: list[tuple[dict[str, str], dict[str, list[str]]]] = []
+
+        async def unauth_handler(request: httpx.Request) -> httpx.Response:
+            body_params = parse_qs(request.content.decode("utf-8"))
+            captured_unauth.append((dict(request.headers), body_params))
+            return httpx.Response(
+                200,
+                json={
+                    "meta": {"status": "success"},
+                    "results": {
+                        "in_database": True,
+                        "valid": True,
+                        "verified": "n",
+                        "phish_id": 912345,
+                    },
+                },
+            )
+
+        pt_unauth = PhishTankClient(
+            api_key=None,
+            allow_unauthenticated=True,
+            user_agent="   ",
+            retry_base_delay_seconds=0.0,
+        )
+        assert pt_unauth.is_configured is True
+        assert pt_unauth.user_agent == "phishtank/scamshield-ai"
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(unauth_handler)) as c_unauth:
+            r_unauth = await pt_unauth.check_url("https://unverified-phish.example/login", client=c_unauth)
+
+        req_headers, req_form = captured_unauth[0]
+        assert req_headers.get("user-agent") == "phishtank/scamshield-ai"
+        assert req_headers.get("accept") == "application/json"
+        assert "app_key" not in req_form
+        assert req_form.get("format") == ["json"]
+        assert req_form.get("url") == ["https://unverified-phish.example/login"]
+        assert r_unauth.status == ProviderStatus.AVAILABLE_FLAGGED
+        assert r_unauth.source_verdict == IntelVerdict.SUSPICIOUS
+
+        captured_auth: list[dict[str, list[str]]] = []
+
+        async def auth_clean_handler(request: httpx.Request) -> httpx.Response:
+            captured_auth.append(parse_qs(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"meta": {"status": "success"}, "results": {"in_database": False}},
+            )
+
+        pt_auth = PhishTankClient(
+            api_key="pt_app_secret_987",
+            user_agent="phishtank/scamshield-test",
+            retry_base_delay_seconds=0.0,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(auth_clean_handler)) as c_auth:
+            r_auth = await pt_auth.check_url("https://clean-site.example/", client=c_auth)
+
+        assert captured_auth[0].get("app_key") == ["pt_app_secret_987"]
+        assert r_auth.status == ProviderStatus.AVAILABLE_CLEAN
+        assert r_auth.source_verdict == IntelVerdict.CLEAN
+
+        # JSON meta rate limit triggers cooldown blocking subsequent calls
+        meta_rl_calls = 0
+
+        async def meta_rate_limit_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal meta_rl_calls
+            meta_rl_calls += 1
+            return httpx.Response(
+                200,
+                headers={"X-Request-Limit-Interval": "300 Seconds"},
+                json={"meta": {"status": "error", "errortext": "Request limit exceeded"}},
+            )
+
+        pt_rl = PhishTankClient(
+            allow_unauthenticated=True,
+            retry_base_delay_seconds=0.0,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(meta_rate_limit_handler)) as c_rl:
+            r_rl1 = await pt_rl.check_url("https://rl1.example/", client=c_rl)
+            r_rl2 = await pt_rl.check_url("https://rl2.example/", client=c_rl)
+
+        assert meta_rl_calls == 1
+        assert r_rl1.status == ProviderStatus.ERROR
+        assert r_rl1.source_verdict == IntelVerdict.PROVIDER_UNAVAILABLE
+        assert r_rl1.error_category == "RATE_LIMITED_PHISHTANK"
+        assert r_rl2.status == ProviderStatus.ERROR
+        assert r_rl2.source_verdict == IntelVerdict.PROVIDER_UNAVAILABLE
+        assert r_rl2.error_category == "COOLDOWN_ACTIVE_PHISHTANK_META_RATE_LIMIT"
+
+        # Failure payloads & timeouts never become CLEAN
+        pt_err = PhishTankClient(allow_unauthenticated=True, max_retries=1, retry_base_delay_seconds=0.0)
+        for bad_resp, expected_status, expected_cat in [
+            (httpx.Response(200, content=b"<html>bad</html>"), ProviderStatus.ERROR, "INVALID_PROVIDER_RESPONSE_JSON"),
+            (httpx.Response(200, json={"meta": "invalid"}), ProviderStatus.ERROR, "INVALID_PROVIDER_META"),
+            (httpx.Response(200, json={"meta": {"status": "success"}}), ProviderStatus.ERROR, "INVALID_PROVIDER_RESULTS"),
+            (httpx.Response(200, json={"results": {"in_database": "maybe"}}), ProviderStatus.ERROR, "INVALID_PROVIDER_BOOLEAN_FIELD"),
+            (httpx.Response(401), ProviderStatus.ERROR, "INVALID_CREDENTIALS_HTTP_401"),
+            (httpx.Response(500), ProviderStatus.ERROR, "UPSTREAM_HTTP_500"),
+        ]:
+            async def err_handler(request: httpx.Request, resp=bad_resp) -> httpx.Response:
+                return resp
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(err_handler)) as c_err:
+                r_err = await pt_err.check_url("https://err.example/", client=c_err)
+            assert r_err.status == expected_status
+            assert r_err.source_verdict == IntelVerdict.PROVIDER_UNAVAILABLE
+            assert r_err.error_category == expected_cat
+
+        async def timeout_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("upstream timeout", request=request)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(timeout_handler)) as c_to:
+            r_to = await pt_err.check_url("https://timeout.example/", client=c_to)
+        assert r_to.status == ProviderStatus.TIMEOUT
+        assert r_to.source_verdict == IntelVerdict.PROVIDER_UNAVAILABLE
+        assert r_to.error_category == "UPSTREAM_TIMEOUT"
+
+    @pytest.mark.asyncio
+    async def test_phishtank_auth_modes_invalid_key_rejection_and_no_anonymous_retry(self):
+        from urllib.parse import parse_qs
+
+        # 1. Valid key containing 'none'/'null' substrings must not be rejected as placeholder
+        captured_legit_forms: list[dict[str, list[str]]] = []
+
+        async def clean_handler(request: httpx.Request) -> httpx.Response:
+            captured_legit_forms.append(parse_qs(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"meta": {"status": "success"}, "results": {"in_database": False}})
+
+        pt_legit = PhishTankClient(
+            api_key="pt_live_none_null_token_987",
+            allow_unauthenticated=True,
+            retry_base_delay_seconds=0.0,
+        )
+        assert pt_legit.has_valid_api_key is True
+        assert pt_legit.is_configured is True
+        assert pt_legit.auth_mode == "AUTHENTICATED"
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(clean_handler)) as c_legit:
+            res_legit = await pt_legit.check_url("https://legit.example/", client=c_legit)
+        assert captured_legit_forms[0].get("app_key") == ["pt_live_none_null_token_987"]
+        assert res_legit.status == ProviderStatus.AVAILABLE_CLEAN
+
+        # 2. Absent key + allow_unauthenticated=True -> intentional UNAUTHENTICATED mode
+        for missing_val in (None, "", "   "):
+            pt_anon = PhishTankClient(
+                api_key=missing_val,
+                allow_unauthenticated=True,
+                retry_base_delay_seconds=0.0,
+            )
+            assert pt_anon.is_configured is True
+            assert pt_anon.auth_mode == "UNAUTHENTICATED"
+
+        # 3. Absent key + allow_unauthenticated=False -> UNCONFIGURED (zero HTTP requests)
+        calls_unconf = 0
+
+        async def fail_if_called(request: httpx.Request) -> httpx.Response:
+            nonlocal calls_unconf
+            calls_unconf += 1
+            return httpx.Response(200, json={"results": {"in_database": False}})
+
+        pt_disabled = PhishTankClient(api_key=None, allow_unauthenticated=False)
+        assert pt_disabled.is_configured is False
+        assert pt_disabled.auth_mode == "UNCONFIGURED"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fail_if_called)) as c_unconf:
+            res_disabled = await pt_disabled.check_url("https://example.com/", client=c_unconf)
+        assert calls_unconf == 0
+        assert res_disabled.status == ProviderStatus.UNCONFIGURED
+
+        # 4. Invalid / placeholder non-empty keys NEVER fall back to anonymous mode
+        calls_invalid = 0
+
+        async def fail_if_invalid_falls_back(request: httpx.Request) -> httpx.Response:
+            nonlocal calls_invalid
+            calls_invalid += 1
+            return httpx.Response(200, json={"results": {"in_database": False}})
+
+        for bad_key in ("your_phishtank_api_key_here", "placeholder", "null", "bad key spaces"):
+            pt_bad = PhishTankClient(
+                api_key=bad_key,
+                allow_unauthenticated=True,
+                retry_base_delay_seconds=0.0,
+            )
+            assert pt_bad.has_valid_api_key is False
+            assert pt_bad.is_configured is False
+            assert pt_bad.auth_mode == "UNCONFIGURED"
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(fail_if_invalid_falls_back)
+            ) as c_bad:
+                r_check = await pt_bad.check_url("https://example.com/", client=c_bad)
+                r_direct = await pt_bad.query_feed("https://example.com/", client=c_bad)
+            assert r_check.status == ProviderStatus.UNCONFIGURED
+            assert r_direct.status == ProviderStatus.ERROR
+            assert r_direct.error_category == "INVALID_CREDENTIALS_CONFIGURATION"
+            assert r_direct.source_verdict == IntelVerdict.PROVIDER_UNAVAILABLE
+
+        assert calls_invalid == 0
+
+        # 5. Rejected authenticated credentials NEVER trigger anonymous retry
+        for reject_resp, expected_cat in [
+            (httpx.Response(401), "INVALID_CREDENTIALS_HTTP_401"),
+            (httpx.Response(403), "INVALID_CREDENTIALS_HTTP_403"),
+            (
+                httpx.Response(200, json={"meta": {"status": "error", "errortext": "Invalid app_key"}}),
+                "INVALID_CREDENTIALS_PHISHTANK",
+            ),
+        ]:
+            sent_forms: list[dict[str, list[str]]] = []
+
+            async def reject_handler(request: httpx.Request, resp=reject_resp) -> httpx.Response:
+                sent_forms.append(parse_qs(request.content.decode("utf-8")))
+                return resp
+
+            pt_rej = PhishTankClient(
+                api_key="pt_real_looking_rejected_key_555",
+                allow_unauthenticated=True,
+                max_retries=1,
+                retry_base_delay_seconds=0.0,
+            )
+            async with httpx.AsyncClient(transport=httpx.MockTransport(reject_handler)) as c_rej:
+                r_rej = await pt_rej.check_url("https://reject.example/", client=c_rej)
+
+            assert len(sent_forms) == 1
+            assert sent_forms[0].get("app_key") == ["pt_real_looking_rejected_key_555"]
+            assert r_rej.status == ProviderStatus.ERROR
+            assert r_rej.source_verdict == IntelVerdict.PROVIDER_UNAVAILABLE
+            assert r_rej.error_category == expected_cat
+
+    def test_x_request_limit_interval_unit_parsing(self):
+        pt = PhishTankClient(allow_unauthenticated=True, default_cooldown_seconds=60.0)
+        assert pt.parse_retry_after(httpx.Headers({"X-Request-Limit-Interval": "300 Seconds"})) == 300.0
+        assert pt.parse_retry_after(httpx.Headers({"X-Request-Limit-Interval": "5 Minutes"})) == 300.0
+        assert pt.parse_retry_after(httpx.Headers({"X-Request-Limit-Interval": "2 Hours"})) == 3600.0
+        assert pt.parse_retry_after(httpx.Headers({"X-Request-Limit-Interval": "500ms"})) == 1.0
+        assert pt.parse_retry_after(httpx.Headers({"X-Request-Limit-Interval": "120"})) == 120.0
+        assert pt.parse_retry_after(httpx.Headers({"X-Request-Limit-Interval": "100 bogus_unit"})) == 60.0
+
 
 # ==============================================================================
 # 4. Provider Isolation & Secret Redaction Tests

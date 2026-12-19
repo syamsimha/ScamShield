@@ -48,6 +48,7 @@ export interface ProviderHealthTelemetry {
   provider_name: string;
   provider_slug: string;
   configured: boolean;
+  auth_mode?: 'AUTHENTICATED' | 'UNAUTHENTICATED' | 'UNCONFIGURED';
   operational_status: string;
   last_status?: ProviderStatus | null;
   last_source_verdict?: IntelVerdict | null;
@@ -103,12 +104,42 @@ export interface MessageScanRequest {
   sender_identifier?: string;
 }
 
+export type ExtractedURLStatus =
+  | 'ANALYZED'
+  | 'BLOCKED_SSRF'
+  | 'MALFORMED'
+  | 'ERROR'
+  | 'SKIPPED_LIMIT';
+
+export interface ExtractedURLReport {
+  original_url: string;
+  canonical_url?: string | null;
+  target_domain?: string | null;
+  status: ExtractedURLStatus;
+  verdict?: Verdict | null;
+  risk_score?: number | null;
+  threat_intel_verdict?: IntelVerdict | null;
+  intel_lookup_sanitized?: boolean;
+  intel_sanitization_note?: string | null;
+  threat_intelligence: ProviderReport[];
+  findings: ThreatFinding[];
+  ml_analysis?: URLScanResponse['ml_analysis'] | null;
+  error_reason?: string | null;
+}
+
 export interface MessageScanResponse {
   scan_id: string;
   scanned_at: string;
   message_preview: string;
   detected_language: 'ENGLISH' | 'TELUGU_SCRIPT' | 'TELUGISH' | 'MIXED' | string;
   extracted_urls: string[];
+  extracted_url_reports?: ExtractedURLReport[];
+  threat_intelligence?: ProviderReport[];
+  threat_intel_verdict?: IntelVerdict | null;
+  intel_lookup_sanitized?: boolean;
+  intel_sanitization_note?: string | null;
+  reasoning_summary?: string | null;
+  evidence_status?: Record<string, string>;
   verdict: Verdict;
   risk_score: number | null;
   confidence_level: 'HIGH' | 'MEDIUM' | 'PROVISIONAL';

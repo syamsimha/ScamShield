@@ -51,8 +51,11 @@ class ScamIndicatorEngine:
             [
                 # English
                 re.compile(r"\b(?:yono|sbi|hdfc|icici|axis|pnb|bob)\s+(?:account|services?)\s+(?:blocked|suspended|deactivated|closed)\b", re.IGNORECASE),
+                re.compile(r"\b(?:your\s+)?(?:bank\s+)?account\s+(?:has\s+been|will\s+be|is\s+being|may\s+be)\s+(?:blocked|suspended|deactivated|frozen|closed|restricted|locked|terminated)\b", re.IGNORECASE),
                 re.compile(r"\b(?:kyc|pan\s*card|aadhaar)\s+(?:suspended|expired|pending|update\s+immediately)\b", re.IGNORECASE),
                 re.compile(r"\bupdate\s+your\s+(?:kyc|pan|bank\s+account)\s+to\s+avoid\s+(?:block|deactivat)", re.IGNORECASE),
+                re.compile(r"\b(?:verify|update|confirm|reactivate)\s+(?:your\s+)?(?:bank\s+)?(?:account|details|kyc|identity)\s+(?:immediately|now|urgently|today|to\s+(?:avoid|prevent|unblock))\b", re.IGNORECASE),
+                re.compile(r"\b(?:unless|or\s+else)\s+(?:you\s+)?(?:verify|update|confirm)\s+(?:your\s+)?(?:account|details|kyc|identity)\b", re.IGNORECASE),
                 # Telugu & Telugish
                 re.compile(r"(?:ఖాతా|ఎకౌంట్|అకౌంట్)\s*(?:బ్లాక్|రద్దు|సస్పెండ్)", re.IGNORECASE),
                 re.compile(r"\b(?:account|khata)\s*(?:block\s*aindi|suspend\s*aindi|update\s*cheyandi)\b", re.IGNORECASE),
@@ -77,6 +80,7 @@ class ScamIndicatorEngine:
                 # English
                 re.compile(r"\b(?:electricity|power|bill)\s+(?:cut|disconnected?|interrupted?)\s+(?:tonight|today|by|at\s+\d{1,2}\s*(?:pm|am))\b", re.IGNORECASE),
                 re.compile(r"\b(?:immediate|urgent)\s+action\s+required\s+within\s+\d+\s*(?:hours?|mins?)\b", re.IGNORECASE),
+                re.compile(r"\b(?:verify|update|confirm|complete|act)\s+(?:your\s+)?(?:account|kyc|details|request)\s+(?:immediately|urgently|within\s+\d+\s*(?:hours?|mins?)|before\s+(?:it\s+is\s+)?(?:blocked|suspended|expired))\b", re.IGNORECASE),
                 re.compile(r"\b(?:apepdcl|tsspdcl|bescom|tneb|mseb|dhbvn|uppcl)\b", re.IGNORECASE),
                 # Telugu & Telugish
                 re.compile(r"(?:విద్యుత్|కరెంట్)\s*(?:సరఫరా\s*నిలిపివేయబడుతుంది|కట్\s*అవుతుంది)", re.IGNORECASE),
@@ -138,6 +142,8 @@ class ScamIndicatorEngine:
             [
                 # English
                 re.compile(r"\b(?:won|winner|selected)\s+(?:a\s+)?(?:lottery|lucky\s+draw|cash\s+prize)\s+(?:of\s+)?(?:₹|rs\.?|\$)\s*\d+", re.IGNORECASE),
+                re.compile(r"\b(?:won|win|winner|selected\s+for)\b[\s\S]{0,120}\b(?:prize|reward|lottery|jackpot|gift)\b[\s\S]{0,120}\b(?:pay|fee|charge|processing|tax|deposit|claim)\b", re.IGNORECASE),
+                re.compile(r"\bpay\s+(?:a\s+|the\s+)?(?:small\s+)?(?:processing|registration|delivery|customs|clearance|verification)\s+(?:fee|charge|tax)\b[\s\S]{0,100}\b(?:claim|receive|unlock|release)\b", re.IGNORECASE),
                 re.compile(r"\b(?:kbc|kaun\s+banega\s+crorepati)\s+(?:lottery|head\s+office|sim\s+card)\b", re.IGNORECASE),
                 re.compile(r"\b(?:pm\s*yojana|mudra\s*loan|subsidy)\s+(?:approved|granted|sanctioned)\s+(?:of\s+)?(?:₹|rs\.?)\s*\d+", re.IGNORECASE),
                 # Telugu & Telugish

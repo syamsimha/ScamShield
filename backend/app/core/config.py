@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     URLHAUS_API_KEY: Optional[str] = None
     PHISHTANK_API_KEY: Optional[str] = None
     PHISHTANK_ALLOW_UNAUTHENTICATED: bool = Field(default=False)
+    PHISHTANK_USER_AGENT: str = Field(default="phishtank/scamshield-ai")
 
     # Scanner Timeouts, Resilience & Limits
     INTEL_CONNECT_TIMEOUT_SECONDS: float = Field(default=1.5, gt=0.0, le=10.0)
@@ -76,7 +77,9 @@ class Settings(BaseSettings):
     INTEL_MAX_RETRIES: int = Field(default=1, ge=0, le=1)
     INTEL_RETRY_BASE_DELAY_SECONDS: float = Field(default=0.25, ge=0.0, le=5.0)
     INTEL_DEFAULT_COOLDOWN_SECONDS: float = Field(default=60.0, ge=1.0, le=3600.0)
-    TOTAL_SCAN_TIMEOUT_SECONDS: float = Field(default=6.0, gt=0.0, le=30.0)
+    TOTAL_SCAN_TIMEOUT_SECONDS: float = Field(default=9.0, gt=0.0, le=30.0)
+    PHISHTANK_INACTIVE_CACHE_TTL_SECONDS: int = Field(default=900, ge=60, le=3600)
+    MAX_MESSAGE_EXTRACTED_URLS: int = Field(default=5, ge=1, le=20)
     INTEL_CACHE_TTL_HOURS: int = Field(default=2, ge=1, le=168)
     RATE_LIMIT_PER_MINUTE: int = Field(default=30, ge=1, le=1000)
 

@@ -17,6 +17,10 @@ from urllib.parse import urlsplit
 
 from app.core.errors import SSRFRejectedException
 from app.schemas.url_normalization import NormalizedURLComponents, URLNormalizationResult
+from app.schemas.ip_utils import (
+    is_malformed_numeric_ipv4_candidate,
+    parse_ipv4_literal,
+)
 
 
 @dataclass(frozen=True)
@@ -103,8 +107,15 @@ class SSRFGuard:
         (ipaddress.IPv6Network("2001:db8::/32"), "DOCUMENTATION_IPV6", "RFC 3849 Documentation prefix"),
         (ipaddress.IPv6Network("fc00::/7"), "UNIQUE_LOCAL_IPV6", "RFC 4193 Unique Local Address (ULA)"),
         (ipaddress.IPv6Network("fe80::/10"), "LINK_LOCAL_IPV6", "RFC 4291 Link-local unicast"),
+        (ipaddress.IPv6Network("fec0::/10"), "SITE_LOCAL_IPV6", "RFC 3879 Deprecated site-local prefix"),
         (ipaddress.IPv6Network("ff00::/8"), "MULTICAST_IPV6", "RFC 4291 Multicast prefix"),
     ]
+
+    _IPV6_IPV4_TRANSLATED_NET = ipaddress.IPv6Network("::ffff:0:0:0/96")
+    _IPV6_NAT64_WELL_KNOWN_NET = ipaddress.IPv6Network("64:ff9b::/96")
+    _IPV6_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
+    _IPV6_6TO4_NET = ipaddress.IPv6Network("2002::/16")
+    _IPV6_TEREDO_NET = ipaddress.IPv6Network("2001::/32")
 
     @classmethod
     def extract_host_and_scheme(
@@ -164,46 +175,25 @@ class SSRFGuard:
 
     @classmethod
     def parse_ip_literal(cls, host: str) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
-        """Statically parse a hostname into an IP address object if it is an IP literal.
+        """Statically parse a hostname into an IPv4/IPv6 address if it is an IP literal.
 
-        Never performs DNS lookups.
+        Supports dotted-decimal, 1-part decimal, hex, octal, mixed-radix, and shorthand IPv4,
+        plus bracketed/unbracketed IPv6 literals. Never performs DNS lookups.
         """
         cleaned = host.strip().rstrip(".")
         if cleaned.startswith("[") and cleaned.endswith("]"):
             cleaned = cleaned[1:-1]
 
-        # 1. Standard dotted-decimal IPv4 or bracketed/colon IPv6
+        # 1. All valid IPv4 representations (standard, decimal, hex, octal, shorthand)
+        ipv4_obj = parse_ipv4_literal(cleaned)
+        if ipv4_obj is not None:
+            return ipv4_obj
+
+        # 2. Standard IPv6 literal
         try:
-            return ipaddress.ip_address(cleaned)
+            return ipaddress.IPv6Address(cleaned)
         except ValueError:
             pass
-
-        # 2. Decimal integer IP literal (e.g. 2130706433 for 127.0.0.1)
-        if cleaned.isdigit():
-            try:
-                num = int(cleaned)
-                if 0 <= num <= 0xFFFFFFFF:
-                    return ipaddress.IPv4Address(num)
-            except (ValueError, OverflowError):
-                pass
-
-        # 3. Hexadecimal integer IP literal (e.g. 0x7f000001)
-        if cleaned.lower().startswith("0x"):
-            try:
-                num = int(cleaned, 16)
-                if 0 <= num <= 0xFFFFFFFF:
-                    return ipaddress.IPv4Address(num)
-            except (ValueError, OverflowError):
-                pass
-
-        # 4. Octal integer IP literal (e.g. 0177.0.0.1 or single octal 017700000001)
-        if re.match(r"^0[0-7]+$", cleaned):
-            try:
-                num = int(cleaned, 8)
-                if 0 <= num <= 0xFFFFFFFF:
-                    return ipaddress.IPv4Address(num)
-            except (ValueError, OverflowError):
-                pass
 
         return None
 
@@ -221,9 +211,9 @@ class SSRFGuard:
 
     @classmethod
     def check_ipv6(cls, ip_obj: ipaddress.IPv6Address) -> Optional[Tuple[str, str, str]]:
-        """Evaluate an IPv6 address against prohibited network CIDRs.
+        """Evaluate an IPv6 address against prohibited network CIDRs and embedded IPv4 forms.
 
-        Unwraps IPv4-mapped IPv6 and extracts 6to4 embedded addresses.
+        Unwraps IPv4-mapped, IPv4-compatible, IPv4-translated, NAT64, 6to4, Teredo, and ISATAP addresses.
         Returns:
             (rule_name, description, cidr_str) if prohibited, None if safe.
         """
@@ -234,22 +224,73 @@ class SSRFGuard:
 
         # 2. Check IPv4-mapped IPv6 (::ffff:x.x.x.x)
         if ip_obj.ipv4_mapped is not None:
-            inner_ipv4 = ip_obj.ipv4_mapped
-            ipv4_hit = cls.check_ipv4(inner_ipv4)
+            ipv4_hit = cls.check_ipv4(ip_obj.ipv4_mapped)
             if ipv4_hit:
                 rule, desc, cidr = ipv4_hit
                 return f"IPV4_MAPPED_{rule}", f"IPv4-mapped IPv6 wrapping {desc}", f"::ffff:{cidr}"
 
-        # 3. Check 6to4 encapsulation (2002::/16 contains embedded IPv4 in bytes 2..6)
-        if ip_obj in ipaddress.IPv6Network("2002::/16"):
-            try:
-                embedded_ipv4 = ipaddress.IPv4Address(ip_obj.packed[2:6])
-                ipv4_hit = cls.check_ipv4(embedded_ipv4)
-                if ipv4_hit:
-                    rule, desc, cidr = ipv4_hit
-                    return f"6TO4_EMBEDDED_{rule}", f"6to4 address embedding {desc}", f"2002:{cidr}"
-            except Exception:
-                pass
+        # 3. Check IPv4-compatible IPv6 (::x.x.x.x, ::/96 excluding :: and ::1 caught above)
+        if ip_obj.packed[:12] == b"\x00" * 12:
+            embedded_ipv4 = ipaddress.IPv4Address(ip_obj.packed[12:16])
+            ipv4_hit = cls.check_ipv4(embedded_ipv4)
+            if ipv4_hit:
+                rule, desc, cidr = ipv4_hit
+                return f"IPV4_COMPATIBLE_{rule}", f"IPv4-compatible IPv6 wrapping {desc}", f"::{cidr}"
+
+        # 4. Check IPv4-translated IPv6 (::ffff:0:x.x.x.x / SIIT)
+        if ip_obj in cls._IPV6_IPV4_TRANSLATED_NET:
+            embedded_ipv4 = ipaddress.IPv4Address(ip_obj.packed[12:16])
+            ipv4_hit = cls.check_ipv4(embedded_ipv4)
+            if ipv4_hit:
+                rule, desc, cidr = ipv4_hit
+                return f"IPV4_TRANSLATED_{rule}", f"IPv4-translated IPv6 wrapping {desc}", f"::ffff:0:{cidr}"
+
+        # 5. Check NAT64 prefixes (well-known 64:ff9b::/96 and local-use RFC 8215 64:ff9b:1::/48)
+        if ip_obj in cls._IPV6_NAT64_WELL_KNOWN_NET or ip_obj in cls._IPV6_NAT64_LOCAL_NET:
+            embedded_ipv4 = ipaddress.IPv4Address(ip_obj.packed[12:16])
+            ipv4_hit = cls.check_ipv4(embedded_ipv4)
+            if ipv4_hit:
+                rule, desc, cidr = ipv4_hit
+                return f"NAT64_EMBEDDED_{rule}", f"NAT64 address embedding {desc}", f"64:ff9b::{cidr}"
+            if ip_obj in cls._IPV6_NAT64_LOCAL_NET:
+                return "NAT64_LOCAL_PREFIX_IPV6", "RFC 8215 Local-use NAT64 non-routable prefix", "64:ff9b:1::/48"
+
+        # 6. Check 6to4 encapsulation (2002::/16 contains embedded IPv4 in bytes 2..6)
+        if ip_obj in cls._IPV6_6TO4_NET:
+            embedded_ipv4 = ipaddress.IPv4Address(ip_obj.packed[2:6])
+            ipv4_hit = cls.check_ipv4(embedded_ipv4)
+            if ipv4_hit:
+                rule, desc, cidr = ipv4_hit
+                return f"6TO4_EMBEDDED_{rule}", f"6to4 address embedding {desc}", f"2002:{cidr}"
+
+        # 7. Check Teredo tunneling (2001::/32): check direct client, non-zero server IPv4, and XOR-inverted client
+        if ip_obj in cls._IPV6_TEREDO_NET:
+            direct_client = ipaddress.IPv4Address(ip_obj.packed[12:16])
+            direct_hit = cls.check_ipv4(direct_client)
+            if direct_hit:
+                rule, desc, cidr = direct_hit
+                return f"TEREDO_EMBEDDED_{rule}", f"Teredo address embedding {desc}", f"2001::{cidr}"
+
+            server_bytes = ip_obj.packed[4:8]
+            if server_bytes != b"\x00\x00\x00\x00":
+                server_hit = cls.check_ipv4(ipaddress.IPv4Address(server_bytes))
+                if server_hit:
+                    rule, desc, cidr = server_hit
+                    return f"TEREDO_SERVER_{rule}", f"Teredo server embedding {desc}", f"2001:0:{cidr}"
+
+            xor_client = ipaddress.IPv4Address(bytes(b ^ 0xFF for b in ip_obj.packed[12:16]))
+            xor_hit = cls.check_ipv4(xor_client)
+            if xor_hit:
+                rule, desc, cidr = xor_hit
+                return f"TEREDO_EMBEDDED_{rule}", f"Teredo obfuscated address embedding {desc}", f"2001::{cidr}"
+
+        # 8. Check ISATAP interface identifier (::0200:5efe:x.x.x.x or ::0000:5efe:x.x.x.x)
+        if ip_obj.packed[8:12] in {b"\x00\x00\x5e\xfe", b"\x02\x00\x5e\xfe"}:
+            embedded_ipv4 = ipaddress.IPv4Address(ip_obj.packed[12:16])
+            ipv4_hit = cls.check_ipv4(embedded_ipv4)
+            if ipv4_hit:
+                rule, desc, cidr = ipv4_hit
+                return f"ISATAP_EMBEDDED_{rule}", f"ISATAP address embedding {desc}", f"::5efe:{cidr}"
 
         return None
 
@@ -343,6 +384,15 @@ class SSRFGuard:
                 host=host,
                 ip_address=str(ip_obj),
                 is_ip=True,
+            )
+
+        if is_malformed_numeric_ipv4_candidate(cleaned_host):
+            return SSRFCheckResult(
+                is_safe=False,
+                target=original_str,
+                host=host,
+                blocked_reason=f"Target hostname '{cleaned_host}' is a malformed or out-of-range numeric IPv4 literal.",
+                matched_rule="MALFORMED_IP_LITERAL",
             )
 
         # Target is a standard domain name passing static checks

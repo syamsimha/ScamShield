@@ -29,6 +29,7 @@ from app.services.threat_intel.cache import (
     ThreatIntelCache,
     get_threat_intel_cache,
     is_cacheable_report,
+    is_inactive_unknown_record,
     parse_iso_utc,
 )
 from app.services.threat_intel.phishtank import PhishTankClient
@@ -90,6 +91,7 @@ class ThreatIntelAggregator:
             PhishTankClient(
                 api_key=self.settings.PHISHTANK_API_KEY,
                 allow_unauthenticated=self.settings.PHISHTANK_ALLOW_UNAUTHENTICATED,
+                user_agent=self.settings.PHISHTANK_USER_AGENT,
                 **resilience_kwargs,
             ),
         ]
@@ -100,6 +102,7 @@ class ThreatIntelAggregator:
                 provider_name=provider.provider_name,
                 provider_slug=ThreatIntelCache.generate_provider_slug(provider.provider_name),
                 configured=provider.is_configured,
+                auth_mode=provider.auth_mode,
                 operational_status="READY" if provider.is_configured else "UNCONFIGURED",
                 cooldown_active=provider.is_in_cooldown,
                 cooldown_remaining_seconds=round(provider.cooldown_remaining_seconds, 2),
@@ -123,10 +126,16 @@ class ThreatIntelAggregator:
             self._telemetry[provider.provider_name] = current.model_copy(
                 update={
                     "configured": provider.is_configured,
+                    "auth_mode": provider.auth_mode,
                     "operational_status": "COOLDOWN" if provider.is_in_cooldown else "HEALTHY",
                     "last_status": report.status,
                     "last_source_verdict": effective,
                     "last_successful_lookup": report.check_timestamp or current.last_successful_lookup,
+                    "last_error_category": (
+                        None
+                        if report.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+                        else report.error_category
+                    ),
                     "last_response_time_ms": report.response_time_ms,
                     "cooldown_active": provider.is_in_cooldown,
                     "cooldown_remaining_seconds": round(provider.cooldown_remaining_seconds, 2),
@@ -167,6 +176,7 @@ class ThreatIntelAggregator:
             self._telemetry[provider.provider_name] = current.model_copy(
                 update={
                     "configured": provider.is_configured,
+                    "auth_mode": provider.auth_mode,
                     "operational_status": op_status,
                     "last_status": report.status,
                     "last_source_verdict": effective,
@@ -205,6 +215,7 @@ class ThreatIntelAggregator:
                 updated = entry.model_copy(
                     update={
                         "configured": provider.is_configured,
+                        "auth_mode": provider.auth_mode,
                         "operational_status": op_status,
                         "cooldown_active": in_cooldown,
                         "cooldown_remaining_seconds": remaining,
@@ -300,11 +311,15 @@ class ThreatIntelAggregator:
             self._record_upstream_outcome(provider, cooldown_report, count_cache_miss=False)
             return cooldown_report
 
-        # 5. Query external feed under isolated timeout budget
+        # 5. Query external feed under isolated timeout budget (allowing bounded single retry)
+        provider_deadline = min(
+            8.0,
+            self.timeout_seconds * (1 + max(0, int(self.settings.INTEL_MAX_RETRIES))) + 0.05,
+        )
         try:
             raw_report = await asyncio.wait_for(
                 provider.check_url(canonical_url, client=client),
-                timeout=self.timeout_seconds,
+                timeout=provider_deadline,
             )
             report = raw_report.model_copy(
                 update={
@@ -336,6 +351,14 @@ class ThreatIntelAggregator:
                         expires_at=ttl_expires_at,
                         provider_expires_at=provider_expires_at,
                     )
+            elif is_inactive_unknown_record(report):
+                # Store inactive historical PhishTank records briefly in L1 only (never L2 or CLEAN)
+                self.cache.set_inactive_record(
+                    canonical_url,
+                    provider.provider_name,
+                    report,
+                    ttl_seconds=self.settings.PHISHTANK_INACTIVE_CACHE_TTL_SECONDS,
+                )
 
             return report
 
@@ -379,7 +402,11 @@ class ThreatIntelAggregator:
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
         else:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds + 1.0) as local_client:
+            client_budget = min(
+                8.5,
+                self.timeout_seconds * (1 + max(0, int(self.settings.INTEL_MAX_RETRIES))) + 1.0,
+            )
+            async with httpx.AsyncClient(timeout=client_budget) as local_client:
                 tasks = [
                     self._query_single_provider(
                         provider, canonical_url, local_client, sanitized_lookup=sanitized_lookup

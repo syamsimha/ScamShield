@@ -13,9 +13,9 @@ from typing import List, Set, Tuple
 from app.schemas.message_analysis import MessageFeatures
 
 
-# Regex for extracting candidate URLs (HTTP/HTTPS, www, and common TLD paths)
+# Regex for extracting candidate URLs (HTTP/HTTPS, www, and common TLD domains/paths; avoids UPI/email @ handles)
 URL_EXTRACTION_REGEX = re.compile(
-    r"(?:https?://[^\s<>\"']+|www\.[a-zA-Z0-9-]+\.[^\s<>\"']+|[a-zA-Z0-9-]+\.(?:com|in|org|net|xyz|top|online|vip|app|site|live|co\.in)/[^\s<>\"']*)",
+    r"(?:https?://[^\s<>\"']+|www\.(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:/[^\s<>\"']*)?|(?<![@\w])(?:[a-zA-Z0-9-]+\.)+(?:com|in|org|net|xyz|top|online|vip|app|site|live|co\.in|click|me)(?:/[^\s<>\"']*)?(?=\s|$|[.,;:!?)>\"']))",
     re.IGNORECASE,
 )
 

@@ -10,6 +10,7 @@ from app.schemas.enums import ProviderStatus, TargetType
 from app.schemas.ml_analysis import URLMLAnalysis
 from app.schemas.threat_intelligence import ProviderReport
 from app.services.message_nlp.analyzer import MessageAnalyzer
+from app.services.message_nlp.feature_extractor import MessageFeatureExtractor
 from app.services.ml_classifier import URLClassifierService, get_url_classifier
 from app.services.scanners.ssrf_guard import SSRFGuard
 from app.services.scanners.url_extractor import URLFeatureExtractor
@@ -30,21 +31,41 @@ class UnifiedAnalysisOrchestrator:
         classifier: Optional[URLClassifierService] = None,
         threat_intel: Optional[ThreatIntelAggregator] = None,
         intel_timeout_seconds: float = 8.0,
+        raise_on_ssrf: bool = False,
     ):
         self.classifier = classifier or get_url_classifier()
         self.threat_intel = threat_intel or ThreatIntelAggregator()
         self.intel_timeout_seconds = intel_timeout_seconds
+        self.raise_on_ssrf = bool(raise_on_ssrf)
 
     async def analyze(self, request: AnalyzeRequest) -> AnalyzeResponse:
         if request.target_type == TargetType.MESSAGE:
+            raw_message = request.message_text or ""
+            ssrf_blocked = False
+            ssrf_findings = []
+            for raw_url in MessageFeatureExtractor.extract_urls(raw_message):
+                candidate = raw_url.strip() if "://" in raw_url else f"http://{raw_url.strip()}"
+                try:
+                    norm = URLNormalizer.normalize(candidate, raise_on_error=True)
+                    if norm.is_valid and norm.components is not None:
+                        ssrf_check = SSRFGuard.validate_target(norm, raise_on_error=self.raise_on_ssrf)
+                        if not ssrf_check.is_safe:
+                            ssrf_blocked = True
+                except URLNormalizationError:
+                    continue
+
             try:
-                message_result = MessageAnalyzer.analyze(request.message_text or "")
+                message_result = MessageAnalyzer.analyze(raw_message)
             except Exception as exc:
                 logger.warning("Unified message analyzer failed: %s", type(exc).__name__)
                 bundle = EvidenceCombiner.combine()
                 bundle.evidence_status["message_nlp"] = "ERROR"
             else:
-                bundle = EvidenceCombiner.combine(message_analysis=message_result)
+                bundle = EvidenceCombiner.combine(
+                    message_analysis=message_result,
+                    additional_findings=ssrf_findings,
+                    ssrf_blocked_override=ssrf_blocked,
+                )
             return RiskEngine.score(bundle, TargetType.MESSAGE)
 
         return await self._analyze_url(request.url or "")
@@ -53,16 +74,20 @@ class UnifiedAnalysisOrchestrator:
         try:
             normalized = URLNormalizer.normalize(submitted_url, raise_on_error=True)
         except URLNormalizationError:
+            if self.raise_on_ssrf:
+                raise
             bundle = EvidenceCombiner.combine()
             bundle.evidence_status["url_normalization"] = "ERROR"
             return RiskEngine.score(bundle, TargetType.URL)
 
         if not normalized.is_valid or normalized.components is None or normalized.canonical_url is None:
+            if self.raise_on_ssrf:
+                raise URLNormalizationError("URL normalization failed.")
             bundle = EvidenceCombiner.combine()
             bundle.evidence_status["url_normalization"] = "ERROR"
             return RiskEngine.score(bundle, TargetType.URL)
 
-        ssrf_result = SSRFGuard.check_target(normalized)
+        ssrf_result = SSRFGuard.validate_target(normalized, raise_on_error=self.raise_on_ssrf)
         try:
             features = URLFeatureExtractor.extract(normalized)
             lexical_status = "AVAILABLE"

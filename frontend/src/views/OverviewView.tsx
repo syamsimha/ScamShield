@@ -39,6 +39,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
     ? Object.values(health.providers || {}).filter((status) => status !== 'UNCONFIGURED').length
     : 0;
   const totalProviders = health ? Object.keys(health.providers || {}).length : 4;
+  const authenticatedProviders =
+    health?.provider_telemetry && health.provider_telemetry.length > 0
+      ? health.provider_telemetry.filter((p) => p.auth_mode === 'AUTHENTICATED').length
+      : configuredProviders;
 
   return (
     <div className="space-y-6">
@@ -143,7 +147,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
                   variant={!health ? 'neutral' : configuredProviders > 0 ? 'info' : 'warning'}
                   size="sm"
                 >
-                  {health ? `${configuredProviders}/${totalProviders} Keys` : 'Unavailable'}
+                  {health
+                    ? authenticatedProviders < configuredProviders
+                      ? `${configuredProviders}/${totalProviders} Active (${authenticatedProviders} Keys)`
+                      : `${configuredProviders}/${totalProviders} Keys`
+                    : 'Unavailable'}
                 </Badge>
               </div>
               <p className="text-xs text-content-muted">
@@ -229,9 +237,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
                     </div>
                     <div className="space-y-1 text-[11px] font-mono text-content-muted">
                       <div className="flex justify-between gap-2">
-                        <span>Config:</span>
+                        <span>Auth:</span>
                         <span className="text-content-secondary">
-                          {provider.configured ? 'Configured' : 'UNCONFIGURED'}
+                          {provider.auth_mode
+                            ? provider.auth_mode
+                            : provider.configured
+                            ? 'Configured'
+                            : 'UNCONFIGURED'}
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">

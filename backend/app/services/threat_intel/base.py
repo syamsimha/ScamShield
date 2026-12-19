@@ -21,7 +21,7 @@ import logging
 import random
 import re
 import time
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Literal, Optional, Tuple, Union
 from urllib.parse import quote_plus
 import httpx
 
@@ -54,6 +54,44 @@ class ProviderQueryResult:
 
 
 LegacyQueryTuple = Tuple[ProviderStatus, Optional[str], Optional[Dict[str, Any]], Optional[str]]
+
+
+_EXACT_PLACEHOLDER_VALUES = frozenset(
+    {
+        "none",
+        "null",
+        "placeholder",
+        "change_me",
+        "changeme",
+        "changeme_here",
+        "test_key",
+        "api_key",
+        "your_api_key",
+        "replace_me",
+        "xxx",
+    }
+)
+
+
+def is_valid_credential_value(value: Optional[str]) -> bool:
+    """Return True if value is a non-empty credential without placeholder templates or spaces."""
+    if not value or not isinstance(value, str):
+        return False
+    stripped = value.strip()
+    if not stripped:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+        return False
+    lower = stripped.lower()
+    if lower in _EXACT_PLACEHOLDER_VALUES:
+        return False
+    if lower.startswith("your_") or lower.endswith("_here"):
+        return False
+    if (lower.startswith("<") and lower.endswith(">")) or (
+        lower.startswith("${") and lower.endswith("}")
+    ):
+        return False
+    return True
 
 
 def _infer_intel_verdict(status: ProviderStatus) -> IntelVerdict:
@@ -97,18 +135,29 @@ class BaseThreatIntelProvider(ABC):
     @property
     def has_valid_api_key(self) -> bool:
         """Verify whether an operational non-placeholder API key is configured."""
-        if not self.api_key:
-            return False
-        lower = self.api_key.lower()
-        placeholders = {"your_", "placeholder", "none", "null", "test_key", "change_me"}
-        return not any(p in lower for p in placeholders)
+        return is_valid_credential_value(self.api_key)
+
+    @property
+    def auth_mode(self) -> Literal["AUTHENTICATED", "UNAUTHENTICATED", "UNCONFIGURED"]:
+        """Return explicit non-secret authentication state for telemetry and guards."""
+        if self.api_key is not None:
+            return "AUTHENTICATED" if self.has_valid_api_key else "UNCONFIGURED"
+        if not self.require_api_key:
+            return "UNAUTHENTICATED"
+        return "UNCONFIGURED"
 
     @property
     def is_configured(self) -> bool:
-        """Verify whether the provider is ready to make external queries."""
+        """Verify whether the provider is ready to make external queries.
+
+        A non-empty invalid or placeholder API key is always rejected even when
+        unauthenticated fallback is permitted.
+        """
+        if self.api_key is not None:
+            return self.has_valid_api_key
         if not self.require_api_key:
             return True
-        return self.has_valid_api_key
+        return False
 
     @property
     def is_in_cooldown(self) -> bool:
@@ -200,9 +249,36 @@ class BaseThreatIntelProvider(ABC):
 
         limit_interval = headers.get("X-Request-Limit-Interval") or headers.get("x-request-limit-interval")
         if limit_interval:
-            match = re.search(r"(\d+(?:\.\d+)?)", limit_interval)
+            match = re.search(r"^\s*(\d+(?:\.\d+)?)(?:\s*([a-zA-Z]+))?\s*$", limit_interval)
             if match:
-                return max(1.0, min(3600.0, float(match.group(1))))
+                value = float(match.group(1))
+                unit = (match.group(2) or "seconds").lower()
+                unit_multipliers = {
+                    "s": 1.0,
+                    "sec": 1.0,
+                    "secs": 1.0,
+                    "second": 1.0,
+                    "seconds": 1.0,
+                    "m": 60.0,
+                    "min": 60.0,
+                    "mins": 60.0,
+                    "minute": 60.0,
+                    "minutes": 60.0,
+                    "h": 3600.0,
+                    "hr": 3600.0,
+                    "hrs": 3600.0,
+                    "hour": 3600.0,
+                    "hours": 3600.0,
+                    "d": 86400.0,
+                    "day": 86400.0,
+                    "days": 86400.0,
+                    "ms": 0.001,
+                    "millisecond": 0.001,
+                    "milliseconds": 0.001,
+                }
+                multiplier = unit_multipliers.get(unit)
+                if multiplier is not None and value > 0:
+                    return max(1.0, min(3600.0, value * multiplier))
 
         return self.default_cooldown_seconds
 

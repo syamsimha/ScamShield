@@ -10,6 +10,7 @@ import { MLAnalysisCard } from './MLAnalysisCard';
 import { RemediationCard } from './RemediationCard';
 import { ScanMetadataCard } from './ScanMetadataCard';
 import { EmptyReportState } from './EmptyReportState';
+import { ExtractedURLsCard } from './ExtractedURLsCard';
 
 export interface ForensicReportProps {
   urlReport?: URLScanResponse | null;
@@ -32,9 +33,9 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
       <div className="space-y-6 animate-fadeIn">
         {/* Section Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border-subtle pb-3">
-          <div className="flex items-center gap-2">
-            <Globe className="w-5 h-5 text-brand" />
-            <div>
+          <div className="flex items-center gap-2 min-w-0">
+            <Globe className="w-5 h-5 text-brand shrink-0" />
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-content-primary tracking-tight">
                 Forensic Investigation Findings
               </h2>
@@ -111,9 +112,9 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
       <div className="space-y-6 animate-fadeIn">
         {/* Section Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border-subtle pb-3">
-          <div className="flex items-center gap-2">
-            <MessageSquare className="w-5 h-5 text-brand" />
-            <div>
+          <div className="flex items-center gap-2 min-w-0">
+            <MessageSquare className="w-5 h-5 text-brand shrink-0" />
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-content-primary tracking-tight">
                 Multilingual Scam Analysis Report
               </h2>
@@ -140,6 +141,8 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
           verdict={messageReport.verdict}
           confidence={messageReport.confidence_level}
           targetType="MESSAGE"
+          reasoningSummary={messageReport.reasoning_summary}
+          threatIntelVerdict={messageReport.threat_intel_verdict}
         />
 
         {/* 2. Primary Metrics: Risk Score + ML Inference */}
@@ -152,8 +155,17 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
           <MLAnalysisCard
             threatProbability={messageReport.ml_analysis.threat_probability}
             topNgrams={messageReport.ml_analysis.top_contributing_ngrams}
+            evaluationMetadata={messageReport.ml_analysis.evaluation_metadata}
           />
         </div>
+
+        {/* 2.5 Extracted URLs & Threat Intelligence */}
+        <ExtractedURLsCard
+          reports={messageReport.extracted_url_reports}
+          fallbackUrls={messageReport.extracted_urls}
+          intelLookupSanitized={messageReport.intel_lookup_sanitized}
+          intelSanitizationNote={messageReport.intel_sanitization_note}
+        />
 
         {/* 3. Evidence Matrix (Granular Linguistic / Coercion Markers) */}
         <EvidenceMatrix findings={messageReport.findings} />

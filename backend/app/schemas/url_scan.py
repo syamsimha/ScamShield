@@ -10,6 +10,10 @@ from app.schemas.enums import ConfidenceLevel, IntelVerdict, Verdict
 from app.schemas.evidence import ThreatFinding
 from app.schemas.ml_analysis import URLMLAnalysis
 from app.schemas.threat_intelligence import ProviderReport
+from app.schemas.ip_utils import (
+    is_malformed_numeric_ipv4_candidate,
+    parse_ipv4_literal,
+)
 
 HOSTNAME_LABEL_REGEX = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
@@ -68,11 +72,16 @@ class URLScanRequest(BaseModel):
 
         # Validate hostname syntax without DNS resolution
         is_ip = False
+        is_ipv6 = False
         try:
-            ipaddress.ip_address(hostname)
+            ip_obj = ipaddress.ip_address(hostname)
             is_ip = True
+            is_ipv6 = ip_obj.version == 6
         except ValueError:
-            pass
+            if parse_ipv4_literal(hostname) is not None:
+                is_ip = True
+            elif is_malformed_numeric_ipv4_candidate(hostname):
+                raise ValueError(f"Malformed or out-of-range numeric IP literal '{hostname}'.")
 
         if not is_ip:
             # Validate standard domain labels
@@ -90,14 +99,15 @@ class URLScanRequest(BaseModel):
             if parsed.port < 1 or parsed.port > 65535:
                 raise ValueError("URL specifies an invalid port number (must be between 1 and 65535).")
 
-        # Reconstruct canonical URL with lowercased scheme and hostname
+        # Reconstruct canonical URL with lowercased scheme and hostname (preserving IPv6 brackets)
         netloc_parts = []
         if parsed.username or parsed.password:
             user_info = parsed.username or ""
             if parsed.password:
                 user_info += f":{parsed.password}"
             netloc_parts.append(f"{user_info}@")
-        netloc_parts.append(hostname.lower())
+        formatted_host = f"[{hostname.lower()}]" if is_ipv6 else hostname.lower()
+        netloc_parts.append(formatted_host)
         if parsed.port:
             # Only include port if non-standard for scheme
             if not ((scheme == "http" and parsed.port == 80) or (scheme == "https" and parsed.port == 443)):

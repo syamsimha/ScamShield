@@ -8,6 +8,7 @@ Security & Architectural Mandates:
 - Validates meta and results payloads strictly without ever exposing app_key in logs or reports.
 """
 
+import logging
 from typing import Any, Dict, Optional
 import httpx
 
@@ -50,7 +51,8 @@ class PhishTankClient(BaseThreatIntelProvider):
             **kwargs,
         )
         self.allow_unauthenticated = bool(allow_unauthenticated)
-        self.user_agent = user_agent
+        cleaned_ua = (user_agent or "").strip()
+        self.user_agent = cleaned_ua or "phishtank/scamshield-ai"
 
     async def query_feed(
         self, canonical_url: str, client: httpx.AsyncClient
@@ -60,7 +62,18 @@ class PhishTankClient(BaseThreatIntelProvider):
             "url": canonical_url,
             "format": "json",
         }
-        if self.has_valid_api_key and self.api_key:
+        if self.api_key is not None:
+            if not self.has_valid_api_key:
+                self._log_provider_issue(
+                    logging.ERROR,
+                    "invalid_credentials_configuration",
+                    error_category="INVALID_CREDENTIALS_CONFIGURATION",
+                )
+                return ProviderQueryResult(
+                    status=ProviderStatus.ERROR,
+                    source_verdict=IntelVerdict.PROVIDER_UNAVAILABLE,
+                    error_category="INVALID_CREDENTIALS_CONFIGURATION",
+                )
             form_data["app_key"] = self.api_key
 
         headers = {

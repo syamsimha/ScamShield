@@ -44,6 +44,34 @@ class RiskEngine:
                 active_parts.append(f"Multilingual NLP ({nlp_status})")
             elif nlp_status:
                 unavailable_parts.append(f"Multilingual NLP ({nlp_status})")
+
+            if bundle.has_extracted_urls:
+                url_stage_status = bundle.evidence_status.get("extracted_urls", "ANALYZED")
+                if url_stage_status == "ANALYZED":
+                    active_parts.append("Extracted URL inspection (ANALYZED)")
+                else:
+                    unavailable_parts.append(f"Extracted URL inspection ({url_stage_status})")
+
+                if bundle.ssrf_blocked:
+                    active_parts.append("Static SSRF Guard (BLOCKED)")
+                if bundle.provider_reports:
+                    active_intel = sorted({
+                        r.provider_name
+                        for r in bundle.provider_reports
+                        if r.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+                    })
+                    inactive_intel = sorted({
+                        f"{r.provider_name} ({r.error_category or r.status.value})"
+                        for r in bundle.provider_reports
+                        if r.status not in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+                    })
+                    if active_intel:
+                        verdict_label = threat_intel_verdict.value if threat_intel_verdict else "EVALUATED"
+                        active_parts.append(
+                            f"Threat Intelligence [{verdict_label}] ({', '.join(active_intel)})"
+                        )
+                    if inactive_intel:
+                        unavailable_parts.append(f"Threat feeds incomplete: {', '.join(inactive_intel)}")
         else:
             if bundle.evidence_status.get("url_features") == "AVAILABLE":
                 active_parts.append("URL lexical analysis")
@@ -117,13 +145,15 @@ class RiskEngine:
             candidate_scores.append(95)
         if bundle.message_score is not None and bundle.message_score > 0:
             candidate_scores.append(min(100, bundle.message_score))
-        if bundle.ml_probability is not None and any(
-            finding.category.value == "ML" for finding in bundle.findings
+        if (
+            not bundle.ml_is_informational_only
+            and bundle.ml_probability is not None
+            and any(finding.category.value == "ML" for finding in bundle.findings)
         ):
             candidate_scores.append(round(bundle.ml_probability * 70))
 
         threat_intel_verdict: Optional[IntelVerdict] = None
-        if target_type == TargetType.URL:
+        if target_type == TargetType.URL or (target_type == TargetType.MESSAGE and bundle.provider_reports):
             threat_intel_verdict = ThreatIntelAggregator.aggregate_verdict(bundle.provider_reports)
 
         provider_statuses = [
@@ -136,11 +166,30 @@ class RiskEngine:
             and bool(provider_statuses)
             and all(status in {"AVAILABLE_CLEAN", "AVAILABLE_FLAGGED"} for status in provider_statuses)
         )
-        complete_evidence = (
-            bundle.has_complete_local_analysis
-            if target_type == TargetType.MESSAGE
-            else complete_url_evidence
-        )
+        if target_type == TargetType.MESSAGE:
+            if not bundle.has_extracted_urls:
+                complete_evidence = bundle.has_complete_local_analysis
+            else:
+                inspected_intel_complete = (
+                    not bundle.provider_reports
+                    or (
+                        threat_intel_verdict == IntelVerdict.CLEAN
+                        and all(
+                            r.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+                            for r in bundle.provider_reports
+                        )
+                    )
+                )
+                complete_evidence = (
+                    bundle.has_complete_local_analysis
+                    and not bundle.has_url_pipeline_failures
+                    and bundle.url_lexical_complete
+                    and bundle.url_ml_complete
+                    and (bool(bundle.provider_reports) or bundle.ssrf_blocked)
+                    and inspected_intel_complete
+                )
+        else:
+            complete_evidence = complete_url_evidence
 
         if candidate_scores:
             score = min(100, max(candidate_scores))
@@ -162,6 +211,8 @@ class RiskEngine:
             verdict = Verdict.NO_KNOWN_THREAT
 
         failures = any(status in cls.FAILURE_STATUSES for status in bundle.evidence_status.values())
+        if bundle.has_url_pipeline_failures:
+            failures = True
         if threat_intel_verdict in {IntelVerdict.UNKNOWN, IntelVerdict.PROVIDER_UNAVAILABLE}:
             failures = True
         if not complete_evidence and score is not None and score < 25:

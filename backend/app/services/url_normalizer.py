@@ -20,6 +20,10 @@ from app.schemas.url_normalization import (
     NormalizedURLComponents,
     URLNormalizationResult,
 )
+from app.schemas.ip_utils import (
+    is_malformed_numeric_ipv4_candidate,
+    parse_ipv4_literal,
+)
 
 # RFC 1035/1123 DNS Label pattern: 1-63 chars, alphanumeric with internal hyphens
 HOSTNAME_LABEL_REGEX = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
@@ -79,16 +83,17 @@ class URLNormalizer:
         Returns:
             (normalized_unicode_host, ascii_punycode_host, is_ip_literal, ip_version, is_idn, has_trailing_dot)
         """
-        # 1. Check for IPv6 literal (must be enclosed in brackets in authority)
-        if "[" in netloc or "]" in netloc:
-            # Netloc must have properly balanced brackets
-            if "[" not in netloc or "]" not in netloc:
+        # 1. Check for IPv6 literal (must be enclosed in brackets in authority host:port)
+        authority_host_port = netloc.rsplit("@", 1)[-1]
+        if "[" in authority_host_port or "]" in authority_host_port:
+            # Authority must have properly balanced brackets
+            if "[" not in authority_host_port or "]" not in authority_host_port:
                 raise URLNormalizationError(
                     "Malformed IPv6 address literal: unbalanced brackets in authority.",
                     error_code="MALFORMED_IPV6",
                 )
             # Extract bracket content
-            bracket_match = re.search(r"\[([^\]]+)\]", netloc)
+            bracket_match = re.search(r"\[([^\]]+)\]", authority_host_port)
             if not bracket_match:
                 raise URLNormalizationError(
                     "Malformed IPv6 address literal: invalid bracket syntax.",
@@ -105,13 +110,17 @@ class URLNormalizer:
                     error_code="MALFORMED_IPV6",
                 ) from e
 
-        # 2. Check for IPv4 literal
-        try:
-            ip_obj = ipaddress.IPv4Address(raw_host)
-            normalized_ip = str(ip_obj)
+        # 2. Check for IPv4 literal (dotted-decimal and alternative decimal/hex/octal/shorthand forms)
+        ipv4_obj = parse_ipv4_literal(raw_host)
+        if ipv4_obj is not None:
+            normalized_ip = str(ipv4_obj)
             return normalized_ip, normalized_ip, True, 4, False, False
-        except ValueError:
-            pass
+
+        if is_malformed_numeric_ipv4_candidate(raw_host):
+            raise URLNormalizationError(
+                f"Malformed or out-of-range IPv4 address literal '{raw_host}'.",
+                error_code="INVALID_IP_LITERAL",
+            )
 
         # 3. Domain Name Normalization (Standard ASCII or Internationalized IDN)
         has_trailing_dot = raw_host.endswith(".")

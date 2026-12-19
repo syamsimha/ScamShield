@@ -57,6 +57,16 @@ def is_cacheable_report(report: ProviderReport) -> bool:
     return True
 
 
+def is_inactive_unknown_record(report: ProviderReport) -> bool:
+    """Return True strictly for PhishTank inactive historical records preserved as UNKNOWN in L1 only."""
+    return (
+        report.provider_name == "PhishTank"
+        and report.status == ProviderStatus.ERROR
+        and report.source_verdict == IntelVerdict.UNKNOWN
+        and report.error_category == "PHISHTANK_INACTIVE_RECORD"
+    )
+
+
 @dataclass(frozen=True)
 class CachedIntelEntry:
     """Internal cache entry wrapping a provider report with expiration metadata."""
@@ -157,6 +167,33 @@ class ThreatIntelCache:
             expires_at=expires_at,
         )
 
+        with self._lock:
+            self._cache[key] = entry
+
+    def set_inactive_record(
+        self,
+        canonical_url: str,
+        provider_name: str,
+        report: ProviderReport,
+        ttl_seconds: int = 900,
+    ) -> None:
+        """Cache a PhishTank inactive historical record strictly in L1 while preserving UNKNOWN/ERROR."""
+        if not is_inactive_unknown_record(report):
+            return
+        key = self.generate_cache_key(canonical_url, provider_name)
+        now = datetime.now(timezone.utc)
+        bounded_ttl = max(60, min(3600, int(ttl_seconds)))
+        expires_at = now + timedelta(seconds=bounded_ttl)
+        stored_report = report.model_copy(
+            update={"cache_expires_at": expires_at.isoformat()}
+        )
+        entry = CachedIntelEntry(
+            cache_key=key,
+            provider_name=provider_name,
+            report=stored_report,
+            cached_at=now,
+            expires_at=expires_at,
+        )
         with self._lock:
             self._cache[key] = entry
 

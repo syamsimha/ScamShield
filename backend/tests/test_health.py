@@ -77,3 +77,41 @@ def test_health_with_configured_keys_reports_not_verified_without_false_healthy(
         assert t_data["configured_count"] == 4
         assert t_data["total_count"] == 4
         assert all(item["operational_status"] == "READY" for item in t_data["providers"])
+        assert all(item["auth_mode"] == "AUTHENTICATED" for item in t_data["providers"])
+
+
+def test_health_reports_phishtank_unauthenticated_and_rejects_placeholder_keys():
+    """Anonymous PhishTank mode reports UNAUTHENTICATED, and placeholder keys report UNCONFIGURED."""
+    settings_unauth = Settings(
+        ENVIRONMENT="test",
+        VIRUSTOTAL_API_KEY="vt_dummy_key_for_testing",
+        GOOGLE_WEB_RISK_API_KEY="AIzaSyDummyWebRiskKeyForTesting",
+        URLHAUS_API_KEY="dummy_urlhaus_key",
+        PHISHTANK_API_KEY="",
+        PHISHTANK_ALLOW_UNAUTHENTICATED=True,
+    )
+    app_unauth = create_application(settings=settings_unauth)
+    with TestClient(app_unauth) as tc:
+        h = tc.get("/api/v1/health").json()
+        assert h["providers"]["phishtank"] == "UNAUTHENTICATED"
+        by_slug = {p["provider_slug"]: p for p in h["provider_telemetry"]}
+        assert by_slug["phishtank"]["auth_mode"] == "UNAUTHENTICATED"
+        assert by_slug["phishtank"]["configured"] is True
+        assert by_slug["virustotal"]["auth_mode"] == "AUTHENTICATED"
+
+        hp = tc.get("/api/v1/health/providers").json()
+        hp_by_slug = {p["provider_slug"]: p for p in hp["providers"]}
+        assert hp_by_slug["phishtank"]["auth_mode"] == "UNAUTHENTICATED"
+
+    settings_placeholder = Settings(
+        ENVIRONMENT="test",
+        PHISHTANK_API_KEY="your_phishtank_api_key_here",
+        PHISHTANK_ALLOW_UNAUTHENTICATED=True,
+    )
+    app_placeholder = create_application(settings=settings_placeholder)
+    with TestClient(app_placeholder) as tc:
+        h = tc.get("/api/v1/health").json()
+        assert h["providers"]["phishtank"] == "UNCONFIGURED"
+        by_slug = {p["provider_slug"]: p for p in h["provider_telemetry"]}
+        assert by_slug["phishtank"]["auth_mode"] == "UNCONFIGURED"
+        assert by_slug["phishtank"]["configured"] is False

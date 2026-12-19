@@ -66,6 +66,10 @@ class ProviderHealthTelemetry(BaseModel):
     provider_name: str
     provider_slug: str
     configured: bool
+    auth_mode: Literal["AUTHENTICATED", "UNAUTHENTICATED", "UNCONFIGURED"] = Field(
+        default="UNCONFIGURED",
+        description="Non-secret authentication mode (AUTHENTICATED, UNAUTHENTICATED, or UNCONFIGURED)",
+    )
     operational_status: str = Field(
         description="Operational summary (UNCONFIGURED, READY, HEALTHY, DEGRADED, COOLDOWN, UNAVAILABLE)"
     )

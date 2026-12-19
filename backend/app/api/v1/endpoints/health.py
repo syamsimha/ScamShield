@@ -8,17 +8,14 @@ from app.schemas.health import ComponentHealth, HealthResponse
 from app.schemas.threat_intelligence import ThreatIntelHealthResponse
 from app.services.ml_classifier import get_url_classifier
 from app.services.threat_intel.aggregator import ThreatIntelAggregator
+from app.services.threat_intel.base import is_valid_credential_value
 
 router = APIRouter(tags=["Health & Telemetry"])
 
 
 def _is_valid_credential(value: str | None) -> bool:
     """Check if a credential string is present and not a dummy placeholder."""
-    if not value or not value.strip():
-        return False
-    lower = value.strip().lower()
-    placeholders = {"your_", "placeholder", "none", "null", "test_key", "change_me"}
-    return not any(p in lower for p in placeholders)
+    return is_valid_credential_value(value)
 
 
 def _resolve_provider_telemetry(request: Request, settings: Settings):
@@ -28,11 +25,15 @@ def _resolve_provider_telemetry(request: Request, settings: Settings):
     return ThreatIntelAggregator(settings=settings).get_provider_health()
 
 
-def _summarize_provider_status(operational_status: str, configured: bool) -> str:
+def _summarize_provider_status(
+    operational_status: str, configured: bool, auth_mode: str = "UNCONFIGURED"
+) -> str:
     if not configured or operational_status == "UNCONFIGURED":
         return "UNCONFIGURED"
     if operational_status in {"COOLDOWN", "HEALTHY", "DEGRADED"}:
         return operational_status
+    if auth_mode == "UNAUTHENTICATED":
+        return "UNAUTHENTICATED"
     return "CONFIGURED_NOT_VERIFIED"
 
 
@@ -66,7 +67,9 @@ async def check_health(request: Request, settings: Settings = Depends(get_settin
     # 3. External Threat Intelligence Provider Telemetry (4 active Phase B.4 feeds)
     telemetry = _resolve_provider_telemetry(request, settings)
     providers: Dict[str, str] = {
-        item.provider_slug: _summarize_provider_status(item.operational_status, item.configured)
+        item.provider_slug: _summarize_provider_status(
+            item.operational_status, item.configured, item.auth_mode
+        )
         for item in telemetry
     }
 

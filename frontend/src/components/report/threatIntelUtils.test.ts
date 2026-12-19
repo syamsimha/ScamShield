@@ -5,6 +5,7 @@ import {
   extractSafeEvidenceTags,
   formatProviderExplanation,
   getCacheStatusMeta,
+  getExtractedUrlStatusMeta,
   getIntelVerdictStyle,
   resolveProviderVerdict,
 } from './threatIntelUtils.ts';
@@ -115,5 +116,14 @@ describe('Threat Intelligence UI Rendering & Integrity Helpers', () => {
     const msg = formatProviderExplanation(cooldownReport, 'fallback');
     assert.match(msg, /cooldown/i);
     assert.deepEqual(extractSafeEvidenceTags(cooldownReport), ['Cooldown: 120s']);
+  });
+
+  it('distinguishes extracted URL inspection statuses honestly without masking blocked or incomplete links', () => {
+    assert.equal(getExtractedUrlStatusMeta('ANALYZED').badgeVariant, 'info');
+    assert.equal(getExtractedUrlStatusMeta('BLOCKED_SSRF').label, 'SSRF Blocked');
+    assert.equal(getExtractedUrlStatusMeta('BLOCKED_SSRF').badgeVariant, 'danger');
+    assert.equal(getExtractedUrlStatusMeta('MALFORMED').badgeVariant, 'warning');
+    assert.equal(getExtractedUrlStatusMeta('SKIPPED_LIMIT').label, 'Skipped (Cap)');
+    assert.equal(getExtractedUrlStatusMeta('ERROR').badgeVariant, 'danger');
   });
 });

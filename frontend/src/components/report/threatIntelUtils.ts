@@ -1,4 +1,9 @@
-import type { IntelVerdict, ProviderReport, ProviderStatus } from '../../types/scan.ts';
+import type {
+  ExtractedURLStatus,
+  IntelVerdict,
+  ProviderReport,
+  ProviderStatus,
+} from '../../types/scan.ts';
 
 export interface IntelVerdictStyle {
   label: string;
@@ -196,5 +201,49 @@ export function getStatusLabel(status: ProviderStatus): string {
     case 'UNCONFIGURED':
     default:
       return 'Unconfigured Feed';
+  }
+}
+
+export interface ExtractedUrlStatusMeta {
+  label: string;
+  badgeVariant: 'success' | 'danger' | 'warning' | 'info' | 'neutral';
+  summary: string;
+}
+
+export function getExtractedUrlStatusMeta(
+  status: ExtractedURLStatus
+): ExtractedUrlStatusMeta {
+  switch (status) {
+    case 'ANALYZED':
+      return {
+        label: 'Analyzed',
+        badgeVariant: 'info',
+        summary: 'Normalized, SSRF-checked, and evaluated across configured threat-intelligence feeds.',
+      };
+    case 'BLOCKED_SSRF':
+      return {
+        label: 'SSRF Blocked',
+        badgeVariant: 'danger',
+        summary: 'Blocked by static SSRF guard (internal/loopback/private target); never dispatched externally.',
+      };
+    case 'MALFORMED':
+      return {
+        label: 'Malformed URL',
+        badgeVariant: 'warning',
+        summary: 'URL syntax or hostname is invalid; cannot be verified safely.',
+      };
+    case 'SKIPPED_LIMIT':
+      return {
+        label: 'Skipped (Cap)',
+        badgeVariant: 'neutral',
+        summary: 'Skipped because the message exceeded the per-message extracted URL cap.',
+      };
+    case 'ERROR':
+    default:
+      return {
+        label: 'Inspection Unavailable',
+        badgeVariant: 'danger',
+        summary: 'An inspection failure prevented verification; cannot assume safe.',
+      };
   }
 }

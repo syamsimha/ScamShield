@@ -13,6 +13,7 @@ from app.schemas.auth import AuthenticatedPrincipal
 from app.schemas.enums import AuditEventType, Permission, TargetType
 from app.schemas.message_scan import MessageScanRequest, MessageScanResponse
 from app.services.inspection_orchestrator import InspectionOrchestrator
+from app.services.threat_intel.aggregator import ThreatIntelAggregator
 from app.services.unified_analysis.risk_engine import RiskEngine
 from app.db.repository import ScanRepository
 
@@ -28,8 +29,21 @@ async def scan_message(
     _rate_limit: None = Depends(require_scan_rate_limit),
 ) -> MessageScanResponse:
     """Inspect message text in memory and return only a masked preview."""
+    database = getattr(request.app.state, "database", None)
     try:
-        response = await InspectionOrchestrator().scan_message(payload)
+        orchestrator = InspectionOrchestrator()
+        shared_intel = getattr(request.app.state, "threat_intel", None)
+        if shared_intel is not None and type(orchestrator.threat_intel) is ThreatIntelAggregator:
+            if database is not None and hasattr(database, "pool") and hasattr(shared_intel, "set_repository"):
+                shared_intel.set_repository(ScanRepository(database))
+            orchestrator.threat_intel = shared_intel
+        elif (
+            database is not None
+            and hasattr(database, "pool")
+            and hasattr(orchestrator.threat_intel, "set_repository")
+        ):
+            orchestrator.threat_intel.set_repository(ScanRepository(database))
+        response = await orchestrator.scan_message(payload)
     except ScamShieldException:
         raise
     except Exception as exc:
@@ -39,15 +53,16 @@ async def scan_message(
     owner_user_id = resolve_storage_owner_id(principal)
     risk_band_enum = RiskEngine.classify_risk_band(response.risk_score)
     risk_band = risk_band_enum.value if risk_band_enum is not None else None
-    reasoning_summary = RiskEngine.summarize_findings(response.findings, response.risk_score)
+    reasoning_summary = response.reasoning_summary or RiskEngine.summarize_findings(
+        response.findings, response.risk_score
+    )
     ml_status = (response.ml_analysis.evaluation_metadata or {}).get("status")
     nlp_status = "ANALYZED" if response.findings else ("NO_KNOWN_INDICATORS" if response.risk_score is not None else "ERROR")
-    evidence_status = {
+    evidence_status = response.evidence_status or {
         "message_nlp": nlp_status,
         "message_ml": str(ml_status or "NOT_CONFIGURED"),
     }
 
-    database = getattr(request.app.state, "database", None)
     if database is not None:
         try:
             await ScanRepository(database).save_completed_scan(
@@ -63,9 +78,9 @@ async def scan_message(
                 detected_language=response.detected_language,
                 execution_time_ms=response.execution_time_ms,
                 findings=response.findings,
-                provider_reports=[],
+                provider_reports=response.threat_intelligence,
                 message_analysis={
-                    "status": ml_status or nlp_status,
+                    "status": ml_status or evidence_status.get("message_nlp", nlp_status),
                     "mixed_script": response.detected_language == "MIXED",
                     "threat_score": response.risk_score,
                 },
