@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Sequence
 from app.schemas.enums import EvidenceCategory, FindingSeverity, IntelVerdict, ProviderStatus
 from app.schemas.evidence import ThreatFinding
 from app.schemas.message_analysis import MessageAnalysisResult
-from app.schemas.ml_analysis import URLMLAnalysis
+from app.schemas.ml_analysis import MessageMLAnalysis, URLMLAnalysis
 from app.schemas.threat_intelligence import ProviderReport
 from app.services.scanners.ssrf_guard import SSRFCheckResult
 from app.services.scanners.url_extractor import URLFeatures
@@ -20,6 +20,8 @@ class EvidenceBundle:
     lexical_feature_count: int = 0
     ml_probability: Optional[float] = None
     ml_is_informational_only: bool = False
+    message_ml_probability: Optional[float] = None
+    message_ml_is_informational_only: bool = False
     message_score: Optional[int] = None
     has_complete_local_analysis: bool = False
     ssrf_blocked: bool = False
@@ -40,6 +42,7 @@ class EvidenceCombiner:
         ml_analysis: Optional[URLMLAnalysis] = None,
         provider_reports: Optional[Sequence[ProviderReport]] = None,
         message_analysis: Optional[MessageAnalysisResult] = None,
+        message_ml_analysis: Optional[MessageMLAnalysis] = None,
         additional_findings: Optional[Sequence[ThreatFinding]] = None,
         has_extracted_urls: bool = False,
         url_lexical_complete: bool = True,
@@ -187,6 +190,53 @@ class EvidenceCombiner:
                     confidence="MEDIUM",
                     raw_evidence={"matched_phrases": indicator.matched_phrases},
                 ))
+
+        if message_ml_analysis is not None:
+            msg_meta = message_ml_analysis.evaluation_metadata or {}
+            msg_ml_status = str(
+                msg_meta.get(
+                    "status",
+                    "INFERRED" if message_ml_analysis.threat_probability is not None else "UNAVAILABLE",
+                )
+            )
+            msg_is_baseline = (
+                msg_meta.get("training_status") == "BLOCKED_PENDING_VERIFIED_DATASET"
+                or msg_meta.get("provenance") == "HEURISTIC_BASELINE"
+                or msg_meta.get("model_type") == "HEURISTIC_BASELINE"
+            )
+            bundle.evidence_status["message_ml"] = msg_ml_status
+            bundle.message_ml_probability = message_ml_analysis.threat_probability
+            bundle.message_ml_is_informational_only = msg_is_baseline
+            msg_pred = (message_ml_analysis.prediction or "").upper()
+            if (
+                message_ml_analysis.threat_probability is not None
+                and msg_pred in {"SCAM", "SUSPICIOUS", "MALICIOUS", "PHISHING"}
+                and not msg_is_baseline
+            ):
+                top_ngrams = list(message_ml_analysis.top_contributing_ngrams or [])
+                bundle.findings.append(
+                    ThreatFinding(
+                        category=EvidenceCategory.ML,
+                        rule_name="MESSAGE_ML_" + msg_pred,
+                        severity=(
+                            FindingSeverity.HIGH
+                            if message_ml_analysis.threat_probability >= 0.70
+                            else FindingSeverity.MEDIUM
+                        ),
+                        title="Message ML classifier flagged a scam pattern",
+                        description=(
+                            "Trained multilingual TF-IDF + LogisticRegression classifier detected "
+                            "high-risk scam language indicators."
+                        ),
+                        source=message_ml_analysis.model_id or "Message ML classifier",
+                        confidence="HIGH" if message_ml_analysis.threat_probability >= 0.85 else "MEDIUM",
+                        raw_evidence={
+                            "prediction": msg_pred,
+                            "threat_probability": message_ml_analysis.threat_probability,
+                            "top_ngrams": top_ngrams[:6],
+                        },
+                    )
+                )
 
         if additional_findings:
             bundle.findings.extend(additional_findings)

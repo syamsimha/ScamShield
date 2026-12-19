@@ -117,7 +117,7 @@ export const ThreatIntelTable: React.FC<ThreatIntelTableProps> = ({
           <CardTitle>Threat Intelligence Providers</CardTitle>
         </div>
         <CardDescription>
-          Independent reputation checks across VirusTotal v3, Google Web Risk, URLhaus, and PhishTank (evaluated separately from local ML).
+          Independent reputation checks across VirusTotal v3, Google Web Risk, URLhaus, PhishTank, and OpenPhish (evaluated separately from local ML).
         </CardDescription>
       </CardHeader>
 

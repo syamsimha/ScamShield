@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>ScamShield AI</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="../icons/icon-48.png" alt="ScamShield AI" class="brand-icon" width="24" height="24" />
+          <div>
+            <h1 class="brand-title">ScamShield AI</h1>
+            <p class="brand-subtitle">Passive Link &amp; Scam Guard</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="backendStatusPill" class="status-pill status-neutral" title="Backend connection status">
+            Checking...
+          </span>
+          <button
+            id="settingsToggleBtn"
+            type="button"
+            class="icon-btn"
+            aria-expanded="false"
+            aria-controls="settingsPanel"
+            title="Configure backend URL"
+          >
+            &#9881;
+          </button>
+        </div>
+      </header>
+
+      <section id="settingsPanel" class="settings-panel hidden" aria-label="Backend Settings">
+        <label for="apiBaseInput" class="field-label">Backend API Base URL</label>
+        <div class="settings-row">
+          <input
+            id="apiBaseInput"
+            type="url"
+            class="text-input"
+            placeholder="http://127.0.0.1:8000/api/v1"
+          />
+          <button id="saveSettingsBtn" type="button" class="btn btn-secondary">Save</button>
+        </div>
+        <p id="settingsFeedback" class="helper-text"></p>
+      </section>
+
+      <nav class="tabs" role="tablist" aria-label="Scanner Modes">
+        <button
+          id="tabPageLinks"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panelPageLinks"
+          class="tab-btn active"
+        >
+          Page Links
+        </button>
+        <button
+          id="tabQuickCheck"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panelQuickCheck"
+          class="tab-btn"
+        >
+          Quick Check
+        </button>
+      </nav>
+
+      <main class="content">
+        <section id="panelPageLinks" role="tabpanel" aria-labelledby="tabPageLinks" class="panel">
+          <div class="page-card">
+            <div class="page-card-head">
+              <span class="field-label">Active Tab</span>
+              <span id="batchLatencyBadge" class="latency-pill hidden"></span>
+            </div>
+            <p id="activeTabUrl" class="active-url">Reading active tab...</p>
+            <div class="button-row">
+              <button id="scanPageBtn" type="button" class="btn btn-primary">
+                Scan Page Links
+              </button>
+              <button id="highlightLinksBtn" type="button" class="btn btn-secondary" disabled>
+                Highlight Risky
+              </button>
+            </div>
+          </div>
+
+          <div id="pageErrorBox" class="alert-box alert-error hidden" role="alert"></div>
+
+          <div id="summaryGrid" class="summary-grid hidden">
+            <div class="summary-chip tone-danger">
+              <span class="summary-num" id="countMalicious">0</span>
+              <span class="summary-lbl">Malicious</span>
+            </div>
+            <div class="summary-chip tone-warn">
+              <span class="summary-num" id="countSuspicious">0</span>
+              <span class="summary-lbl">Suspicious</span>
+            </div>
+            <div class="summary-chip tone-neutral">
+              <span class="summary-num" id="countUnverified">0</span>
+              <span class="summary-lbl">Unverified</span>
+            </div>
+            <div class="summary-chip tone-safe">
+              <span class="summary-num" id="countSafe">0</span>
+              <span class="summary-lbl">No Threat</span>
+            </div>
+          </div>
+
+          <div id="resultsList" class="results-list" aria-live="polite">
+            <p class="empty-state">
+              Click <strong>Scan Page Links</strong> to check up to 20 unique links on the active tab passively without opening target pages.
+            </p>
+          </div>
+        </section>
+
+        <section id="panelQuickCheck" role="tabpanel" aria-labelledby="tabQuickCheck" class="panel hidden">
+          <div class="mode-switch" role="group" aria-label="Quick check input type">
+            <button id="quickModeUrl" type="button" class="mode-pill active">Check URL</button>
+            <button id="quickModeMessage" type="button" class="mode-pill">Check Message</button>
+          </div>
+
+          <div id="quickUrlGroup">
+            <label for="quickUrlInput" class="field-label">URL to inspect</label>
+            <input
+              id="quickUrlInput"
+              type="url"
+              class="text-input"
+              placeholder="https://example.com/verify"
+            />
+          </div>
+
+          <div id="quickMessageGroup" class="hidden">
+            <label for="quickMessageInput" class="field-label">SMS or message text</label>
+            <textarea
+              id="quickMessageInput"
+              class="textarea-input"
+              rows="4"
+              placeholder="Paste suspicious SMS, WhatsApp, or email text..."
+            ></textarea>
+          </div>
+
+          <div class="button-row">
+            <button id="runQuickScanBtn" type="button" class="btn btn-primary">
+              Analyze Now
+            </button>
+          </div>
+
+          <div id="quickErrorBox" class="alert-box alert-error hidden" role="alert"></div>
+          <div id="quickResultCard" class="quick-result hidden" aria-live="polite"></div>
+        </section>
+      </main>
+    </div>
+
+    <script src="../shared/linkUtils.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

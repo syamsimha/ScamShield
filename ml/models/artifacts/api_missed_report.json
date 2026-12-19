@@ -1,0 +1,217 @@
+{
+  "verified_at": "2026-12-19T11:31:26.516022+00:00",
+  "verification_mode": "LIVE_PASSIVE_INTEL_VS_R2_ML",
+  "total_catches": 7,
+  "catches": [
+    {
+      "target_type": "URL",
+      "indicator_preview": "https://sbi-yono-kyc-update-alert.top/login?ref=9821",
+      "api_intel_verdict": "UNKNOWN",
+      "api_provider_statuses": [
+        {
+          "provider_name": "VirusTotal",
+          "source_verdict": "UNKNOWN"
+        },
+        {
+          "provider_name": "URLhaus",
+          "source_verdict": "CLEAN"
+        },
+        {
+          "provider_name": "OpenPhish",
+          "source_verdict": "CLEAN"
+        }
+      ],
+      "ml_prediction": "PHISHING",
+      "ml_probability": 0.9999,
+      "combined_verdict": "SUSPICIOUS",
+      "risk_score": 70,
+      "top_features": [
+        "has_login_keyword",
+        "count_slash",
+        "hostname_length",
+        "has_kyc_keyword",
+        "has_banking_keyword"
+      ]
+    },
+    {
+      "target_type": "URL",
+      "indicator_preview": "https://aadhaar-uidai-pan-sync.xyz/verify-kyc",
+      "api_intel_verdict": "UNKNOWN",
+      "api_provider_statuses": [
+        {
+          "provider_name": "VirusTotal",
+          "source_verdict": "UNKNOWN"
+        },
+        {
+          "provider_name": "URLhaus",
+          "source_verdict": "CLEAN"
+        },
+        {
+          "provider_name": "OpenPhish",
+          "source_verdict": "CLEAN"
+        }
+      ],
+      "ml_prediction": "PHISHING",
+      "ml_probability": 0.9901,
+      "combined_verdict": "SUSPICIOUS",
+      "risk_score": 69,
+      "top_features": [
+        "has_verify_keyword",
+        "count_slash",
+        "has_kyc_keyword",
+        "hostname_length",
+        "query_param_count"
+      ]
+    },
+    {
+      "target_type": "URL",
+      "indicator_preview": "https://paytm-cashback-kyc-claim.info/upi/collect",
+      "api_intel_verdict": "UNKNOWN",
+      "api_provider_statuses": [
+        {
+          "provider_name": "VirusTotal",
+          "source_verdict": "UNKNOWN"
+        },
+        {
+          "provider_name": "URLhaus",
+          "source_verdict": "CLEAN"
+        },
+        {
+          "provider_name": "OpenPhish",
+          "source_verdict": "CLEAN"
+        }
+      ],
+      "ml_prediction": "PHISHING",
+      "ml_probability": 0.994,
+      "combined_verdict": "SUSPICIOUS",
+      "risk_score": 70,
+      "top_features": [
+        "hostname_length",
+        "has_kyc_keyword",
+        "count_slash",
+        "has_upi_keyword",
+        "query_param_count"
+      ]
+    },
+    {
+      "target_type": "URL",
+      "indicator_preview": "http://hdfc-netbanking-rekyc-hold.cfd/auth/otp",
+      "api_intel_verdict": "UNKNOWN",
+      "api_provider_statuses": [
+        {
+          "provider_name": "VirusTotal",
+          "source_verdict": "UNKNOWN"
+        },
+        {
+          "provider_name": "URLhaus",
+          "source_verdict": "CLEAN"
+        },
+        {
+          "provider_name": "OpenPhish",
+          "source_verdict": "CLEAN"
+        }
+      ],
+      "ml_prediction": "PHISHING",
+      "ml_probability": 0.9984,
+      "combined_verdict": "SUSPICIOUS",
+      "risk_score": 70,
+      "top_features": [
+        "has_login_keyword",
+        "hostname_length",
+        "has_kyc_keyword",
+        "has_banking_keyword",
+        "count_slash"
+      ]
+    },
+    {
+      "target_type": "URL",
+      "indicator_preview": "https://bescom-bill-disconnect-pay.club/pay-now",
+      "api_intel_verdict": "UNKNOWN",
+      "api_provider_statuses": [
+        {
+          "provider_name": "VirusTotal",
+          "source_verdict": "UNKNOWN"
+        },
+        {
+          "provider_name": "URLhaus",
+          "source_verdict": "CLEAN"
+        },
+        {
+          "provider_name": "OpenPhish",
+          "source_verdict": "CLEAN"
+        }
+      ],
+      "ml_prediction": "MALICIOUS",
+      "ml_probability": 0.9323,
+      "combined_verdict": "SUSPICIOUS",
+      "risk_score": 65,
+      "top_features": [
+        "count_slash",
+        "hostname_length",
+        "query_param_count",
+        "domain_entropy",
+        "count_equal"
+      ]
+    },
+    {
+      "target_type": "MESSAGE",
+      "indicator_preview": "Alert: Complete your YONO PAN re-KYC at https://sbi-yono-kyc-update-alert.top/login?ref=9821 before tonight freeze.",
+      "api_intel_verdict": "UNKNOWN",
+      "api_provider_statuses": [
+        {
+          "provider_name": "VirusTotal",
+          "source_verdict": "UNKNOWN"
+        },
+        {
+          "provider_name": "URLhaus",
+          "source_verdict": "CLEAN"
+        },
+        {
+          "provider_name": "OpenPhish",
+          "source_verdict": "CLEAN"
+        }
+      ],
+      "ml_prediction": "SCAM",
+      "ml_probability": 0.8699,
+      "combined_verdict": "SUSPICIOUS",
+      "risk_score": 61,
+      "top_features": [
+        "kyc",
+        "freeze",
+        "yono",
+        "pan",
+        "at"
+      ]
+    },
+    {
+      "target_type": "MESSAGE",
+      "indicator_preview": "NSDL notice: Update your Aadhaar PAN link via https://aadhaar-uidai-pan-sync.xyz/verify-kyc to avoid Rs 10000 fine.",
+      "api_intel_verdict": "UNKNOWN",
+      "api_provider_statuses": [
+        {
+          "provider_name": "VirusTotal",
+          "source_verdict": "UNKNOWN"
+        },
+        {
+          "provider_name": "URLhaus",
+          "source_verdict": "CLEAN"
+        },
+        {
+          "provider_name": "OpenPhish",
+          "source_verdict": "CLEAN"
+        }
+      ],
+      "ml_prediction": "SCAM",
+      "ml_probability": 0.9609,
+      "combined_verdict": "SUSPICIOUS",
+      "risk_score": 67,
+      "top_features": [
+        "notice",
+        "aadhaar",
+        "avoid",
+        "rs",
+        "update"
+      ]
+    }
+  ]
+}

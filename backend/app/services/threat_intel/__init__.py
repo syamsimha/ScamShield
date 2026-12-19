@@ -1,7 +1,6 @@
 """External threat intelligence adapters.
 
-VirusTotal, Google Web Risk, URLhaus API, and PhishTank remain available.
-URLhaus and OpenPhish community feeds run from a local snapshot without API keys.
+VirusTotal, Google Web Risk, URLhaus, PhishTank, and the OpenPhish local community feed.
 """
 
 from app.services.threat_intel.base import BaseThreatIntelProvider, ProviderQueryResult

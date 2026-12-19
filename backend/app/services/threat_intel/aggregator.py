@@ -25,7 +25,10 @@ import httpx
 from app.core.config import Settings, get_settings
 from app.schemas.enums import IntelVerdict, ProviderStatus
 from app.schemas.threat_intelligence import ProviderHealthTelemetry, ProviderReport
-from app.services.threat_intel.base import BaseThreatIntelProvider
+from app.services.threat_intel.base import (
+    BaseThreatIntelProvider,
+    is_valid_credential_value,
+)
 from app.services.threat_intel.cache import (
     ThreatIntelCache,
     get_threat_intel_cache,
@@ -33,7 +36,6 @@ from app.services.threat_intel.cache import (
     is_inactive_unknown_record,
     parse_iso_utc,
 )
-from app.services.threat_intel.base import is_valid_credential_value
 from app.services.threat_intel.community import (
     LocalCommunityFeedProvider,
     build_openphish_provider,
@@ -65,6 +67,14 @@ def _effective_source_verdict(report: ProviderReport) -> IntelVerdict:
     if report.status == ProviderStatus.AVAILABLE_CLEAN:
         return IntelVerdict.CLEAN
     return IntelVerdict.PROVIDER_UNAVAILABLE
+
+
+def _initial_operational_status(provider: BaseThreatIntelProvider) -> str:
+    if not provider.is_configured:
+        return "UNCONFIGURED"
+    if isinstance(provider, LocalCommunityFeedProvider):
+        return "READY" if provider.feed_ready else "DEGRADED"
+    return "READY"
 
 
 class ThreatIntelAggregator:
@@ -129,8 +139,9 @@ class ThreatIntelAggregator:
                 user_agent=self.settings.PHISHTANK_USER_AGENT,
                 **resilience_kwargs,
             ),
-            build_openphish_provider(self.feed_store, **resilience_kwargs),
         ]
+        if self.settings.OPENPHISH_ENABLED:
+            self.providers.append(build_openphish_provider(self.feed_store, **resilience_kwargs))
 
         self._telemetry_lock = threading.Lock()
         self._telemetry: Dict[str, ProviderHealthTelemetry] = {
@@ -268,11 +279,14 @@ class ThreatIntelAggregator:
         return snapshots
 
     async def _try_get_l2_cache(self, cache_key: str) -> Optional[ProviderReport]:
-        """Read from L2 Supabase cache safely; return None on outage without failing scan."""
+        """Read from L2 Supabase cache safely with a tight deadline to keep scans responsive."""
         if self._repository is None:
             return None
         try:
-            return await self._repository.get_cached_intel(cache_key)
+            return await asyncio.wait_for(
+                self._repository.get_cached_intel(cache_key),
+                timeout=0.6,
+            )
         except Exception as exc:
             logger.warning("Threat intel L2 cache read failed cleanly: %s", type(exc).__name__)
             return None
@@ -290,12 +304,15 @@ class ThreatIntelAggregator:
         if self._repository is None:
             return
         try:
-            await self._repository.upsert_cached_intel(
-                cache_key=cache_key,
-                canonical_url_hash=url_hash,
-                report=report,
-                expires_at=expires_at,
-                provider_expires_at=provider_expires_at,
+            await asyncio.wait_for(
+                self._repository.upsert_cached_intel(
+                    cache_key=cache_key,
+                    canonical_url_hash=url_hash,
+                    report=report,
+                    expires_at=expires_at,
+                    provider_expires_at=provider_expires_at,
+                ),
+                timeout=0.6,
             )
         except Exception as exc:
             logger.warning("Threat intel L2 cache write failed cleanly: %s", type(exc).__name__)
@@ -307,6 +324,7 @@ class ThreatIntelAggregator:
         client: httpx.AsyncClient,
         *,
         sanitized_lookup: bool = False,
+        deadline_seconds: Optional[float] = None,
     ) -> ProviderReport:
         """Query an individual provider via L1 -> L2 -> External Provider with resilience."""
         # 1. Fail closed immediately when provider credentials are missing
@@ -380,9 +398,14 @@ class ThreatIntelAggregator:
             return cooldown_report
 
         # 5. Query external feed under isolated timeout budget (allowing bounded single retry)
-        provider_deadline = min(
+        default_deadline = min(
             8.0,
             self.timeout_seconds * (1 + max(0, int(self.settings.INTEL_MAX_RETRIES))) + 0.05,
+        )
+        provider_deadline = (
+            max(0.05, min(default_deadline, float(deadline_seconds)))
+            if deadline_seconds is not None
+            else default_deadline
         )
         try:
             raw_report = await asyncio.wait_for(
@@ -459,29 +482,61 @@ class ThreatIntelAggregator:
         client: Optional[httpx.AsyncClient] = None,
         *,
         sanitized_lookup: bool = False,
+        deadline_seconds: Optional[float] = None,
     ) -> List[ProviderReport]:
-        """Concurrently query every configured threat intelligence provider for a sanitized URL."""
-        if client is not None:
+        """Concurrently query operational threat intelligence providers for a sanitized URL."""
+        async def _execute_with_optional_deadline(http_client: httpx.AsyncClient) -> List[Any]:
             tasks = [
-                self._query_single_provider(
-                    provider, canonical_url, client, sanitized_lookup=sanitized_lookup
+                asyncio.create_task(
+                    self._query_single_provider(
+                        provider,
+                        canonical_url,
+                        http_client,
+                        sanitized_lookup=sanitized_lookup,
+                        deadline_seconds=deadline_seconds,
+                    )
                 )
                 for provider in self.providers
             ]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            if deadline_seconds is None or not tasks:
+                return await asyncio.gather(*tasks, return_exceptions=True)
+
+            done, pending = await asyncio.wait(tasks, timeout=max(0.05, float(deadline_seconds)))
+            for pending_task in pending:
+                pending_task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
+            ordered_results: List[Any] = []
+            for idx, task in enumerate(tasks):
+                if task in pending:
+                    timeout_ms = int(round(max(0.05, float(deadline_seconds)) * 1000))
+                    timeout_report = self.providers[idx].create_timeout_report(timeout_ms).model_copy(
+                        update={"sanitized_lookup": sanitized_lookup}
+                    )
+                    self._record_upstream_outcome(self.providers[idx], timeout_report, count_cache_miss=True)
+                    ordered_results.append(timeout_report)
+                elif task in done:
+                    try:
+                        ordered_results.append(task.result())
+                    except Exception as exc:
+                        ordered_results.append(exc)
+            return ordered_results
+
+        if client is not None:
+            results = await _execute_with_optional_deadline(client)
         else:
-            client_budget = min(
+            default_budget = min(
                 8.5,
                 self.timeout_seconds * (1 + max(0, int(self.settings.INTEL_MAX_RETRIES))) + 1.0,
             )
+            client_budget = (
+                min(default_budget, float(deadline_seconds) + 0.5)
+                if deadline_seconds is not None
+                else default_budget
+            )
             async with httpx.AsyncClient(timeout=client_budget) as local_client:
-                tasks = [
-                    self._query_single_provider(
-                        provider, canonical_url, local_client, sanitized_lookup=sanitized_lookup
-                    )
-                    for provider in self.providers
-                ]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
+                results = await _execute_with_optional_deadline(local_client)
 
         reports: List[ProviderReport] = []
         for i, res in enumerate(results):

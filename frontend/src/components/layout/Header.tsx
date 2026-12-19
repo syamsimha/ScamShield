@@ -7,15 +7,13 @@ import { NavSection, NAVIGATION_ITEMS } from './types';
 export interface HeaderProps {
   activeSection: NavSection;
   onOpenMobile: () => void;
-  onOpenAuth?: () => void;
-  onSignOut?: () => void;
+  onNavigateAccount?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   activeSection,
   onOpenMobile,
-  onOpenAuth,
-  onSignOut,
+  onNavigateAccount,
 }) => {
   const currentConfig =
     NAVIGATION_ITEMS.find((item) => item.id === activeSection) || NAVIGATION_ITEMS[0]!;
@@ -57,11 +55,8 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Theme Toggle */}
         <ThemeToggle size="sm" />
 
-        {/* User Profile Capsule with Auth Trigger & RBAC Foundation */}
-        <UserMenu
-          onOpenAuth={onOpenAuth || (() => {})}
-          onSignOut={onSignOut || (() => {})}
-        />
+        {/* Authenticated User Profile Menu & Sign Out */}
+        <UserMenu onNavigateAccount={onNavigateAccount} />
       </div>
     </header>
   );

@@ -10,7 +10,7 @@ export type AuthScreen =
   | 'verify-otp'
   | 'reset-password';
 
-export type UserRole = 'USER' | 'ADMIN' | 'OWNER';
+export type UserRole = 'USER' | 'ADMIN' | 'SUPER_ADMIN' | 'OWNER';
 
 export interface AuthUser {
   id: string;

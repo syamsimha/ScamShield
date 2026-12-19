@@ -8,10 +8,14 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.core.audit import record_security_audit
 from app.core.auth import TokenVerifier, get_token_verifier
 from app.core.config import Settings, get_settings
-from app.core.errors import ForbiddenException, UnauthorizedException
+from app.core.errors import (
+    ForbiddenException,
+    ServiceUnavailableException,
+    UnauthorizedException,
+)
 from app.core.permissions import has_permission
 from app.schemas.auth import AuthenticatedPrincipal
-from app.schemas.enums import AuditEventType, Permission, UserRole
+from app.schemas.enums import AccountStatus, AuditEventType, Permission, UserRole
 
 # HTTP Bearer authentication scheme without automatic error raising
 # (auto_error=False allows optional auth and clean custom 401 responses)
@@ -27,18 +31,15 @@ def resolve_storage_owner_id(principal: Optional[AuthenticatedPrincipal]) -> str
 
 
 async def get_current_principal(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(http_bearer),
     verifier: TokenVerifier = Depends(get_token_verifier),
+    settings: Settings = Depends(get_settings),
 ) -> Optional[AuthenticatedPrincipal]:
     """Extract and verify bearer credentials from the Authorization header if provided.
 
-    Returns:
-        AuthenticatedPrincipal if token is valid.
-        None if Authorization header is missing.
-
-    Raises:
-        UnauthorizedException (HTTP 401): If token is malformed, invalid, or expired.
-        ServiceUnavailableException (HTTP 503): If auth provider is unconfigured/offline.
+    In staging/production, authoritative role & account_status MUST be verified from
+    public.profiles; if the database is unreachable or profile is missing, fails closed.
     """
     if credentials is None:
         return None
@@ -47,7 +48,67 @@ async def get_current_principal(
     if not token or not token.strip():
         raise UnauthorizedException(message="Invalid or empty authorization token provided.")
 
-    return await verifier.verify_token(token.strip())
+    principal = await verifier.verify_token(token.strip())
+
+    require_authoritative_db = settings.ENVIRONMENT in {"production", "staging"}
+    database = getattr(request.app.state, "database", None)
+    pool = getattr(database, "pool", None) if database is not None else None
+
+    if pool is None:
+        if require_authoritative_db:
+            raise ServiceUnavailableException(
+                message="Authorization profile store is temporarily unavailable."
+            )
+        return principal
+
+    try:
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT role, account_status, full_name, auth_provider
+                FROM public.profiles
+                WHERE id::text = $1
+                LIMIT 1
+                """,
+                principal.user_id,
+            )
+    except Exception:
+        raise ServiceUnavailableException(
+            message="Authorization profile store is temporarily unavailable."
+        )
+
+    if row is None:
+        if require_authoritative_db:
+            raise UnauthorizedException(
+                message="User profile record not found or account not provisioned."
+            )
+        return principal
+
+    updates: dict = {}
+    raw_role = row.get("role")
+    if raw_role:
+        try:
+            updates["role"] = UserRole(str(raw_role).upper().strip())
+        except ValueError:
+            # Invalid role in DB fails safely to least-privilege USER
+            updates["role"] = UserRole.USER
+    else:
+        updates["role"] = UserRole.USER
+
+    raw_status = row.get("account_status")
+    if raw_status:
+        try:
+            updates["account_status"] = AccountStatus(str(raw_status).upper().strip())
+        except ValueError:
+            # Invalid status fails closed to SUSPENDED
+            updates["account_status"] = AccountStatus.SUSPENDED
+    else:
+        updates["account_status"] = AccountStatus.SUSPENDED
+
+    if row.get("full_name"):
+        updates["full_name"] = str(row["full_name"])
+
+    return principal.model_copy(update=updates)
 
 
 async def require_authenticated_user(
@@ -129,6 +190,9 @@ async def require_owner(
     return principal
 
 
+require_super_admin = require_owner
+
+
 def require_permission(permission: Permission) -> Callable:
     """Factory dependency to enforce a specific granular application permission."""
 
@@ -196,11 +260,21 @@ def require_permission_or_demo(permission: Permission) -> Callable:
                 )
             return principal
 
-        has_supabase_jwt = bool(settings.SUPABASE_JWT_SECRET and settings.SUPABASE_JWT_SECRET.strip())
+        has_supabase_secret = bool(
+            settings.SUPABASE_JWT_SECRET and settings.SUPABASE_JWT_SECRET.strip()
+        )
+        has_supabase_url = bool(
+            settings.SUPABASE_URL
+            and settings.SUPABASE_URL.strip()
+            and "your-project-id" not in settings.SUPABASE_URL.lower()
+        )
+        has_supabase_auth = (
+            has_supabase_secret or has_supabase_url or bool(settings.expected_jwt_issuer)
+        )
         if (
             settings.ENVIRONMENT == "development"
             and settings.ALLOW_UNAUTHENTICATED_DEMO
-            and not has_supabase_jwt
+            and not has_supabase_auth
         ):
             return None
 

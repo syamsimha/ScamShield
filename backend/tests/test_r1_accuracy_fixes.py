@@ -109,7 +109,33 @@ class TestFix2HeuristicBaselineHandling:
 
     @pytest.mark.parametrize("url", GENUINE_URLS)
     def test_genuine_urls_not_falsely_flagged_suspicious_by_untrained_baseline(self, url: str):
-        clf = URLClassifierService()
+        # Verify explicit untrained baseline artifact cannot produce SUSPICIOUS/CLEAN alone
+        baseline_weights = {name: 0.0 for name in (
+            "url_length", "hostname_length", "path_length", "query_length", "count_dot",
+            "count_hyphen", "count_underscore", "count_slash", "count_question", "count_equal",
+            "count_at", "count_ampersand", "count_percent", "subdomain_count", "domain_depth",
+            "domain_entropy", "has_login_keyword", "has_verify_keyword", "has_account_keyword",
+            "has_banking_keyword", "has_kyc_keyword", "has_upi_keyword", "has_support_keyword",
+            "has_ip_address", "is_punycode", "has_non_standard_port", "digit_count", "digit_ratio",
+            "letter_count", "path_depth", "query_param_count", "suspicious_token_count",
+        )}
+        baseline_weights["has_login_keyword"] = 5.0
+        baseline_result = __import__(
+            "app.services.ml.artifact_manager", fromlist=["ArtifactLoadResult"]
+        ).ArtifactLoadResult(
+            is_loaded=True,
+            status="LOADED",
+            model_id="url_lexical_heuristic_reference_v1.0",
+            model_version="1.0.0",
+            model_type="HEURISTIC_BASELINE",
+            model_data={
+                "model_type": "HEURISTIC_BASELINE",
+                "training_status": "BLOCKED_PENDING_VERIFIED_DATASET",
+                "weights": baseline_weights,
+                "intercept": 1.0,
+            },
+        )
+        clf = URLClassifierService(artifact_loader_result=baseline_result)
         # With incomplete threat intel (e.g. Web Risk ERROR), never SUSPICIOUS and never CLEAN
         partial_intel = _FixedProvidersIntel(
             [
@@ -161,7 +187,32 @@ class TestFix2HeuristicBaselineHandling:
         assert resp.risk_score is not None and resp.risk_score >= expected_min_score
 
     def test_informational_heuristic_baseline_note_preserved_when_prediction_non_benign(self):
-        clf = URLClassifierService()
+        baseline_weights = {name: 0.0 for name in (
+            "url_length", "hostname_length", "path_length", "query_length", "count_dot",
+            "count_hyphen", "count_underscore", "count_slash", "count_question", "count_equal",
+            "count_at", "count_ampersand", "count_percent", "subdomain_count", "domain_depth",
+            "domain_entropy", "has_login_keyword", "has_verify_keyword", "has_account_keyword",
+            "has_banking_keyword", "has_kyc_keyword", "has_upi_keyword", "has_support_keyword",
+            "has_ip_address", "is_punycode", "has_non_standard_port", "digit_count", "digit_ratio",
+            "letter_count", "path_depth", "query_param_count", "suspicious_token_count",
+        )}
+        baseline_weights["has_login_keyword"] = 5.0
+        baseline_result = __import__(
+            "app.services.ml.artifact_manager", fromlist=["ArtifactLoadResult"]
+        ).ArtifactLoadResult(
+            is_loaded=True,
+            status="LOADED",
+            model_id="url_lexical_heuristic_reference_v1.0",
+            model_version="1.0.0",
+            model_type="HEURISTIC_BASELINE",
+            model_data={
+                "model_type": "HEURISTIC_BASELINE",
+                "training_status": "BLOCKED_PENDING_VERIFIED_DATASET",
+                "weights": baseline_weights,
+                "intercept": 1.0,
+            },
+        )
+        clf = URLClassifierService(artifact_loader_result=baseline_result)
         features = URLFeatureExtractor.extract("https://accounts.google.com/")
         ml = clf.predict_from_features(features)
         bundle = EvidenceCombiner.combine(
@@ -280,3 +331,51 @@ class TestFix3ProviderReliabilityAndCaching:
         # General is_cacheable_report remains strict False
         assert is_cacheable_report(by_name_1["PhishTank"]) is False
         assert is_inactive_unknown_record(by_name_1["PhishTank"]) is True
+
+
+    def test_unconfigured_optional_providers_do_not_block_clean_verification(self):
+        clf = URLClassifierService()
+        # Google Web Risk & PhishTank intentionally UNCONFIGURED; 3 active feeds verify CLEAN
+        intel = _FixedProvidersIntel(
+            [
+                ProviderReport(provider_name="VirusTotal", status=ProviderStatus.AVAILABLE_CLEAN, source_verdict=IntelVerdict.CLEAN),
+                ProviderReport(provider_name="Google Web Risk", status=ProviderStatus.UNCONFIGURED, source_verdict=IntelVerdict.PROVIDER_UNAVAILABLE),
+                ProviderReport(provider_name="URLhaus", status=ProviderStatus.AVAILABLE_CLEAN, source_verdict=IntelVerdict.CLEAN),
+                ProviderReport(provider_name="PhishTank", status=ProviderStatus.UNCONFIGURED, source_verdict=IntelVerdict.PROVIDER_UNAVAILABLE),
+                ProviderReport(provider_name="OpenPhish", status=ProviderStatus.AVAILABLE_CLEAN, source_verdict=IntelVerdict.CLEAN),
+            ]
+        )
+        orchestrator = InspectionOrchestrator(classifier=clf, threat_intel=intel)
+        resp = asyncio.run(orchestrator.scan_url(URLScanRequest(url="https://docs.python.org/")))
+        assert resp.threat_intel_verdict == IntelVerdict.CLEAN
+        assert resp.verdict == Verdict.NO_KNOWN_THREAT
+        assert resp.risk_score == 0
+
+    @pytest.mark.asyncio
+    async def test_deadline_timeout_preserves_fast_provider_results(self):
+        settings = Settings(
+            ENVIRONMENT="test",
+            VIRUSTOTAL_API_KEY="vt-dummy-key",
+            GOOGLE_WEB_RISK_ENABLED=False,
+            PHISHTANK_ENABLED=False,
+            URLHAUS_API_KEY="uh-dummy-key",
+            OPENPHISH_ENABLED=False,
+            INTEL_MAX_RETRIES=0,
+        )
+        agg = ThreatIntelAggregator(settings=settings, cache=ThreatIntelCache())
+
+        async def mock_handler(request: httpx.Request) -> httpx.Response:
+            host = request.url.host
+            if "virustotal.com" in host:
+                await asyncio.sleep(0.4)
+                return httpx.Response(200, json={"data": {"attributes": {"last_analysis_stats": {"malicious": 0, "suspicious": 0, "harmless": 10, "undetected": 0}}}})
+            if "urlhaus-api.abuse.ch" in host:
+                return httpx.Response(200, json={"query_status": "no_results"})
+            raise AssertionError(f"Unexpected host: {host}")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock_handler)) as client:
+            reports = await agg.inspect_url("https://docs.python.org/", client=client, deadline_seconds=0.15)
+
+        by_name = {r.provider_name: r for r in reports}
+        assert by_name["URLhaus"].status == ProviderStatus.AVAILABLE_CLEAN
+        assert by_name["VirusTotal"].status == ProviderStatus.TIMEOUT

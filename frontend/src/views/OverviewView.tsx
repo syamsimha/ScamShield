@@ -1,8 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { ArrowRight, Cpu, Database, Network, RefreshCw, ServerOff } from 'lucide-react';
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge } from '../components/common';
-import { fetchHealth, getApiBaseUrl } from '../api/scanService';
-import { HealthResponse, ScanServiceError } from '../types/scan';
+import { fetchHealth, fetchMLHealth, getApiBaseUrl } from '../api/scanService';
+import { HealthResponse, MLHealthResponse, ScanServiceError } from '../types/scan';
 
 export interface OverviewViewProps {
   onNavigateToScanner: () => void;
@@ -10,6 +10,7 @@ export interface OverviewViewProps {
 
 export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner }) => {
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [mlHealth, setMlHealth] = useState<MLHealthResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,8 +18,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
     setIsLoading(true);
     setError(null);
     try {
-      const data = await fetchHealth();
+      const [data, mlData] = await Promise.all([
+        fetchHealth(),
+        fetchMLHealth().catch(() => null),
+      ]);
       setHealth(data);
+      setMlHealth(mlData);
     } catch (err: unknown) {
       setHealth(null);
       if (err instanceof ScanServiceError) {
@@ -205,6 +210,108 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
           </Card>
         </div>
       </div>
+
+      {/* Own ML Evaluation Metrics & API-Missed Threat Catches (R2) */}
+      {mlHealth && (
+        <div className="space-y-3">
+          <h2 className="text-xs font-mono font-medium text-content-muted uppercase tracking-wider">
+            Own Machine Learning Metrics &amp; Zero-Day API-Missed Catches
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {[
+              { label: 'URL Classifier (Scikit-Learn Hybrid)', summary: mlHealth.url_model },
+              { label: 'Message Classifier (Indian Scam TF-IDF)', summary: mlHealth.message_model },
+            ].map(({ label, summary }) => (
+              <Card key={label} variant="subtle">
+                <CardContent className="p-4 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-content-primary">{label}</span>
+                    <Badge variant={summary.loaded ? 'success' : 'neutral'} size="sm">
+                      {summary.training_status || summary.status}
+                    </Badge>
+                  </div>
+                  <div className="font-mono text-[11px] text-content-muted truncate">
+                    Model: {summary.model_id || 'Unavailable'}
+                  </div>
+                  {summary.evaluation_metrics && (
+                    <div className="grid grid-cols-4 gap-2 pt-1 font-mono text-[11px]">
+                      <div>
+                        <span className="text-content-muted block">F1</span>
+                        <span className="text-content-primary font-semibold">
+                          {typeof summary.evaluation_metrics.f1_score === 'number'
+                            ? summary.evaluation_metrics.f1_score.toFixed(4)
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-content-muted block">Prec</span>
+                        <span className="text-content-primary font-semibold">
+                          {typeof summary.evaluation_metrics.precision === 'number'
+                            ? summary.evaluation_metrics.precision.toFixed(4)
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-content-muted block">Rec</span>
+                        <span className="text-content-primary font-semibold">
+                          {typeof summary.evaluation_metrics.recall === 'number'
+                            ? summary.evaluation_metrics.recall.toFixed(4)
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-content-muted block">AUC</span>
+                        <span className="text-content-primary font-semibold">
+                          {typeof summary.evaluation_metrics.roc_auc === 'number'
+                            ? summary.evaluation_metrics.roc_auc.toFixed(4)
+                            : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          {mlHealth.api_missed_catches && mlHealth.api_missed_catches.catches.length > 0 && (
+            <Card variant="subtle">
+              <CardContent className="p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-content-primary">
+                    New Threats Flagged Where Threat-Intel APIs Returned Clean
+                  </span>
+                  <Badge variant="warning" size="sm">
+                    {mlHealth.api_missed_catches.total_catches} Caught ·{' '}
+                    {mlHealth.api_missed_catches.verification_mode}
+                  </Badge>
+                </div>
+                <div className="space-y-2">
+                  {mlHealth.api_missed_catches.catches.slice(0, 6).map((item, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2.5 rounded bg-surface border border-border-subtle text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-content-primary truncate">
+                          [{item.target_type}] {item.indicator_preview}
+                        </span>
+                        <Badge variant="danger" size="sm">
+                          {item.combined_verdict} · ML {(item.ml_probability * 100).toFixed(1)}%
+                        </Badge>
+                      </div>
+                      <div className="text-[11px] text-content-muted font-mono">
+                        APIs: {item.api_intel_verdict} | Top Features:{' '}
+                        {item.top_features.slice(0, 4).join(', ')}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
 
       {/* Threat Intelligence Provider Telemetry (from /api/v1/health) */}
       {health?.provider_telemetry && health.provider_telemetry.length > 0 && (

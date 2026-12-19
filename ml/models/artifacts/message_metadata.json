@@ -1,0 +1,43 @@
+{
+  "model_id": "indian_multilingual_scam_tfidf_lr_v1.0",
+  "model_version": "1.0.0",
+  "model_type": "SCIKIT_LEARN_TFIDF_LOGISTIC",
+  "training_status": "TRAINED_AND_EVALUATED",
+  "trained_at": "2026-12-19T11:31:16.731402+00:00",
+  "dataset_version": "indian_scam_messages_multilingual_v1",
+  "artifact_filename": "message_classifier_v1.json",
+  "sha256_checksum": "e018f46ac9723fbe64c74cbf6a224aafa5cb04c6ac8f8e3b14aed2fab3719fbf",
+  "word_features": 2244,
+  "char_features": 5500,
+  "supported_labels": [
+    "BENIGN",
+    "SUSPICIOUS",
+    "SCAM"
+  ],
+  "provenance_disclosure": "Trained via scikit-learn FeatureUnion(word 1-2 TF-IDF + char_wb 3-5 TF-IDF) + LogisticRegression on >=300 deduplicated multilingual Indian scam and benign messages.",
+  "evaluation_metrics": {
+    "status": "EVALUATED",
+    "total_samples": 840,
+    "scam_samples": 360,
+    "benign_samples": 480,
+    "cv_5fold": {
+      "accuracy": 0.9774,
+      "precision": 0.9596,
+      "recall": 0.9889,
+      "f1_score": 0.974,
+      "roc_auc": 0.9991
+    },
+    "holdout_80_20": {
+      "test_samples": 168,
+      "accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "roc_auc": 1.0
+    },
+    "f1_score": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "roc_auc": 1.0
+  }
+}

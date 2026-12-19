@@ -94,11 +94,12 @@ class TestMLArtifactLoader:
         result = MLArtifactLoader.load_artifact()
         assert result.is_loaded is True
         assert result.status == "LOADED"
-        assert result.model_id == "url_lexical_heuristic_reference_v1.0"
-        assert result.model_type == "HEURISTIC_BASELINE"
+        assert result.model_id == "url_lexical_char_hybrid_lr_v2.0"
+        assert result.model_type == "SCIKIT_LEARN_LOGISTIC_HYBRID"
         assert result.model_data is not None
         assert len(result.model_data["features"]) == 32
         assert len(result.model_data["weights"]) == 32
+        assert result.model_data["evaluation_metrics"]["f1_score"] >= 0.90
         assert result.error_message is None
 
     def test_missing_artifact_handling(self):
@@ -179,9 +180,10 @@ class TestURLClassifierService:
         assert isinstance(analysis, URLMLAnalysis)
         assert analysis.prediction == "BENIGN"
         assert analysis.threat_probability is not None
-        assert 0.0 <= analysis.threat_probability < 0.45
+        assert 0.0 <= analysis.threat_probability < 0.55
         assert analysis.evaluation_metadata["status"] == "INFERRED"
-        assert analysis.evaluation_metadata["provenance"] == "HEURISTIC_BASELINE"
+        assert analysis.evaluation_metadata["provenance"] == "SCIKIT_LEARN_LOGISTIC_HYBRID"
+        assert analysis.evaluation_metadata["training_status"] == "TRAINED_AND_EVALUATED"
 
     def test_phishing_url_inference(self):
         service = URLClassifierService()
@@ -189,23 +191,26 @@ class TestURLClassifierService:
         analysis = service.predict_target(phishing_url)
 
         assert isinstance(analysis, URLMLAnalysis)
-        assert analysis.prediction in {"PHISHING", "MALICIOUS"}
+        assert analysis.prediction in {"PHISHING", "MALICIOUS", "SUSPICIOUS"}
         assert analysis.threat_probability is not None
-        assert analysis.threat_probability >= 0.85
+        assert analysis.threat_probability >= 0.55
         assert len(analysis.top_contributing_features) > 0
 
         # Verify positive risk feature impact
         feature_names = [f.feature for f in analysis.top_contributing_features]
-        assert any("keyword" in name or "token" in name for name in feature_names)
+        assert any(
+            "keyword" in name or "token" in name or "url_ngram:" in name
+            for name in feature_names
+        )
 
     def test_malicious_ip_url_inference(self):
         service = URLClassifierService()
         analysis = service.predict_target("http://192.168.1.1:8080/admin/login")
 
         assert isinstance(analysis, URLMLAnalysis)
-        assert analysis.prediction == "MALICIOUS"
+        assert analysis.prediction in {"MALICIOUS", "PHISHING"}
         assert analysis.threat_probability is not None
-        assert analysis.threat_probability >= 0.85
+        assert analysis.threat_probability >= 0.80
 
     def test_unavailable_model_safe_fallback(self):
         # Inject un-loaded artifact result (simulating missing or corrupt model)

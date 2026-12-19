@@ -6,11 +6,18 @@ closed when unconfigured in Phase 3.4.
 """
 
 from abc import ABC, abstractmethod
+import asyncio
 import logging
 from typing import Any, Dict, Optional
 from fastapi import Depends
 import jwt
-from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
+from jwt import PyJWKClient
+from jwt.exceptions import (
+    ExpiredSignatureError,
+    InvalidTokenError,
+    PyJWKClientConnectionError,
+    PyJWKClientError,
+)
 
 from app.core.config import Settings, get_settings
 from app.core.errors import ServiceUnavailableException, UnauthorizedException
@@ -75,13 +82,25 @@ class SupabaseTokenVerifier(TokenVerifier):
     def __init__(self, settings: Settings):
         self.settings = settings
         self.secret = settings.SUPABASE_JWT_SECRET
+        self.supabase_url = settings.SUPABASE_URL.strip().rstrip("/") if settings.SUPABASE_URL else None
         self.audience = settings.SUPABASE_JWT_AUDIENCE
         self.issuer = settings.expected_jwt_issuer
-        self.allowed_algorithms = list(settings.ALLOWED_JWT_ALGORITHMS or ["HS256"])
+        self.allowed_algorithms = list(settings.ALLOWED_JWT_ALGORITHMS or ["HS256", "ES256", "RS256"])
+        self._jwks_client: Optional[PyJWKClient] = (
+            PyJWKClient(
+                f"{self.supabase_url}/auth/v1/.well-known/jwks.json",
+                cache_keys=True,
+                lifespan=300,
+            )
+            if self.supabase_url
+            else None
+        )
 
     async def verify_token(self, token: str) -> AuthenticatedPrincipal:
-        if not self.secret or not self.secret.strip():
-            logger.error("Supabase JWT secret is not configured in settings.")
+        has_secret = bool(self.secret and self.secret.strip())
+        has_jwks = self._jwks_client is not None
+        if not has_secret and not has_jwks:
+            logger.error("Neither SUPABASE_JWT_SECRET nor SUPABASE_URL JWKS is configured.")
             raise ServiceUnavailableException(
                 message="Authentication provider is currently unconfigured or unavailable."
             )
@@ -111,15 +130,53 @@ class SupabaseTokenVerifier(TokenVerifier):
             "require": require_claims,
             "verify_signature": True,
             "verify_exp": True,
+            "verify_nbf": True,
             "verify_aud": bool(self.audience),
             "verify_iss": bool(self.issuer),
         }
 
         try:
+            # Algorithm confusion prevention: never mix symmetric secret with asymmetric JWKS
+            if token_alg == "HS256":
+                if not has_secret:
+                    raise UnauthorizedException(
+                        message="Unsupported or disallowed JWT signing algorithm for current configuration."
+                    )
+                signing_key: Any = self.secret
+                verify_algs = ["HS256"]
+            elif token_alg in {"ES256", "RS256"}:
+                if not has_jwks or self._jwks_client is None:
+                    raise UnauthorizedException(
+                        message="Asymmetric JWT verification requires SUPABASE_URL JWKS configuration."
+                    )
+                if not unverified_header.get("kid"):
+                    raise UnauthorizedException(
+                        message="JWT header missing required 'kid' claim for JWKS verification."
+                    )
+                jwk_key = await asyncio.to_thread(
+                    self._jwks_client.get_signing_key_from_jwt, token
+                )
+                jwk_alg = getattr(jwk_key, "_jwk_data", {}).get("alg")
+                if jwk_alg and jwk_alg != token_alg:
+                    logger.warning(
+                        "Rejected token: JWT header alg '%s' does not match JWKS key alg '%s'.",
+                        token_alg,
+                        jwk_alg,
+                    )
+                    raise UnauthorizedException(
+                        message="JWT signing algorithm does not match trusted JWKS key."
+                    )
+                signing_key = jwk_key.key
+                verify_algs = [token_alg]
+            else:
+                raise UnauthorizedException(
+                    message=f"Unsupported or disallowed JWT signing algorithm: '{token_alg}'."
+                )
+
             payload: Dict[str, Any] = jwt.decode(
                 token,
-                key=self.secret,
-                algorithms=self.allowed_algorithms,
+                key=signing_key,
+                algorithms=verify_algs,
                 audience=self.audience if self.audience else None,
                 issuer=self.issuer if self.issuer else None,
                 options=options,
@@ -127,7 +184,12 @@ class SupabaseTokenVerifier(TokenVerifier):
         except ExpiredSignatureError:
             logger.info("Authentication failed: Bearer token has expired.")
             raise UnauthorizedException(message="Authentication token has expired. Please log in again.")
-        except InvalidTokenError as exc:
+        except PyJWKClientConnectionError as exc:
+            logger.error("JWKS endpoint unreachable during token verification: %s", str(exc))
+            raise ServiceUnavailableException(
+                message="Authentication key server is temporarily unavailable."
+            )
+        except (InvalidTokenError, PyJWKClientError) as exc:
             logger.info("Authentication failed: Invalid token claims or signature (%s)", str(exc))
             raise UnauthorizedException(message="Invalid or tampered authentication credentials.")
 
@@ -183,12 +245,23 @@ class SupabaseTokenVerifier(TokenVerifier):
 
         user_metadata = payload.get("user_metadata", {})
         full_name = user_metadata.get("full_name") if isinstance(user_metadata, dict) else None
+        if not full_name and isinstance(user_metadata, dict):
+            full_name = user_metadata.get("name")
+
+        raw_provider = app_metadata.get("provider") if isinstance(app_metadata, dict) else None
+        provider = AuthProvider.SUPABASE
+        if isinstance(raw_provider, str):
+            p_upper = raw_provider.strip().upper()
+            if p_upper == "GOOGLE":
+                provider = AuthProvider.GOOGLE
+            elif p_upper == "FACEBOOK":
+                provider = AuthProvider.FACEBOOK
 
         return AuthenticatedPrincipal(
             user_id=user_id,
             email=email,
             role=role,
-            provider=AuthProvider.SUPABASE,
+            provider=provider,
             is_authenticated=True,
             account_status=account_status,
             full_name=full_name,
@@ -207,10 +280,16 @@ class DemoTokenVerifier(SupabaseTokenVerifier):
 def get_token_verifier(settings: Settings = Depends(get_settings)) -> TokenVerifier:
     """Dependency provider returning the active TokenVerifier implementation.
 
-    Fails closed with UnconfiguredTokenVerifier if SUPABASE_JWT_SECRET is missing.
-    Can be overridden in tests via app.dependency_overrides[get_token_verifier].
+    Supports SUPABASE_JWT_SECRET (HS256) and/or SUPABASE_URL JWKS (RS256/ES256).
+    Fails closed with UnconfiguredTokenVerifier if neither is configured.
     """
-    if settings.SUPABASE_JWT_SECRET and settings.SUPABASE_JWT_SECRET.strip():
+    has_secret = bool(settings.SUPABASE_JWT_SECRET and settings.SUPABASE_JWT_SECRET.strip())
+    has_supabase_url = bool(
+        settings.SUPABASE_URL
+        and settings.SUPABASE_URL.strip()
+        and "your-project-id" not in settings.SUPABASE_URL.lower()
+    )
+    if has_secret or has_supabase_url:
         return SupabaseTokenVerifier(settings=settings)
     if settings.DEMO_AUTH_ENABLED and settings.ENVIRONMENT in {"development", "test"}:
         if not settings.DEMO_AUTH_SECRET or not settings.DEMO_AUTH_SECRET.strip():

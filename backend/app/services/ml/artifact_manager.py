@@ -205,3 +205,117 @@ class MLArtifactLoader:
             error_message=None,
         )
 
+    @classmethod
+    def load_message_artifact(
+        cls,
+        artifacts_dir: Optional[Union[str, Path]] = None,
+        metadata_filename: str = "message_metadata.json",
+    ) -> ArtifactLoadResult:
+        """Load and cryptographically verify the multilingual scam message ML artifact."""
+        dir_path = Path(artifacts_dir) if artifacts_dir else cls.get_default_artifacts_dir()
+        if not dir_path.is_dir():
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="MODEL_NOT_FOUND",
+                error_message=f"Model artifacts directory not found: {dir_path}",
+            )
+
+        metadata_path = dir_path / metadata_filename
+        if not metadata_path.is_file():
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="MODEL_NOT_FOUND",
+                error_message=f"Message model metadata manifest not found: {metadata_path}",
+            )
+
+        try:
+            with open(metadata_path, "r", encoding="utf-8") as f:
+                metadata = json.load(f)
+        except Exception as e:
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="PARSE_ERROR",
+                error_message=f"Failed to parse message metadata manifest: {e}",
+            )
+
+        artifact_filename = metadata.get("artifact_filename")
+        expected_sha256 = str(metadata.get("sha256_checksum", "")).strip().lower()
+        model_id = metadata.get("model_id", "unknown_message_model")
+        model_version = metadata.get("model_version", "1.0.0")
+        model_type = metadata.get("model_type", "SCIKIT_LEARN_TFIDF_LOGISTIC")
+
+        if not artifact_filename or not expected_sha256:
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="SCHEMA_MISMATCH",
+                model_id=model_id,
+                error_message="Message metadata manifest missing artifact_filename or sha256_checksum.",
+            )
+
+        artifact_path = dir_path / artifact_filename
+        if not artifact_path.is_file():
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="MODEL_NOT_FOUND",
+                model_id=model_id,
+                error_message=f"Referenced message model artifact file not found: {artifact_path}",
+            )
+
+        try:
+            raw_bytes = artifact_path.read_bytes()
+            computed_sha256 = hashlib.sha256(raw_bytes).hexdigest().lower()
+        except Exception as e:
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="PARSE_ERROR",
+                model_id=model_id,
+                error_message=f"Failed to read message model artifact for checksum check: {e}",
+            )
+
+        if computed_sha256 != expected_sha256:
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="CHECKSUM_MISMATCH",
+                model_id=model_id,
+                error_message=(
+                    f"Cryptographic checksum mismatch for message artifact '{artifact_filename}'."
+                ),
+            )
+
+        try:
+            model_data = json.loads(raw_bytes.decode("utf-8"))
+        except Exception as e:
+            return ArtifactLoadResult(
+                is_loaded=False,
+                status="PARSE_ERROR",
+                model_id=model_id,
+                error_message=f"Failed to parse message model JSON: {e}",
+            )
+
+        required_fields = (
+            "word_vocab",
+            "word_idf",
+            "word_weights",
+            "char_vocab",
+            "char_idf",
+            "char_weights",
+        )
+        for req in required_fields:
+            if not isinstance(model_data.get(req), (dict, list)) or not model_data.get(req):
+                return ArtifactLoadResult(
+                    is_loaded=False,
+                    status="SCHEMA_MISMATCH",
+                    model_id=model_id,
+                    error_message=f"Message artifact missing valid '{req}' block.",
+                )
+
+        return ArtifactLoadResult(
+            is_loaded=True,
+            status="LOADED",
+            model_id=model_id,
+            model_version=model_version,
+            model_type=model_type,
+            model_data=model_data,
+            metadata=metadata,
+            error_message=None,
+        )

@@ -651,3 +651,458 @@ class ScanRepository:
             except ValueError:
                 return 0
         return 0
+
+    async def create_scam_report(
+        self,
+        *,
+        owner_user_id: str,
+        target_type: str,
+        target_preview: str,
+        canonical_target: Optional[str],
+        category: str,
+        detected_language: Optional[str],
+        description: str,
+        evidence: Dict[str, Any],
+        linked_scan_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Persist a sanitized community scam report into public.scam_reports."""
+        if self.pool is None:
+            return None
+
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                """
+                INSERT INTO public.scam_reports (
+                    linked_scan_id,
+                    owner_user_id,
+                    target_type,
+                    target_preview,
+                    canonical_target,
+                    category,
+                    detected_language,
+                    description,
+                    evidence,
+                    status
+                )
+                VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 'SUBMITTED')
+                RETURNING id, created_at
+                """,
+                linked_scan_id,
+                owner_user_id,
+                target_type,
+                target_preview,
+                canonical_target,
+                category,
+                detected_language,
+                description,
+                json.dumps(evidence or {}),
+            )
+
+        if not row:
+            return None
+        return {
+            "id": str(row["id"]),
+            "created_at": _to_iso(row["created_at"]) or datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def list_scam_reports(self, *, limit: int = 50) -> List[Dict[str, Any]]:
+        """Fetch recent sanitized community scam reports."""
+        if self.pool is None:
+            return []
+
+        async with self.pool.acquire() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT
+                    id,
+                    target_type,
+                    target_preview,
+                    canonical_target,
+                    category,
+                    detected_language,
+                    description,
+                    evidence,
+                    status,
+                    created_at
+                FROM public.scam_reports
+                ORDER BY created_at DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+
+        items: List[Dict[str, Any]] = []
+        for row in rows:
+            evidence = _parse_jsonb(row["evidence"])
+            items.append(
+                {
+                    "id": str(row["id"]),
+                    "target_type": row["target_type"],
+                    "target_preview": row["target_preview"],
+                    "canonical_target": row["canonical_target"],
+                    "group_key": str(evidence.get("group_key") or f"{row['target_type'].lower()}:{row['category'].lower()}"),
+                    "category": row["category"],
+                    "detected_language": row["detected_language"],
+                    "description": row["description"],
+                    "evidence": evidence,
+                    "status": row["status"],
+                    "source": str(evidence.get("source") or "web"),
+                    "created_at": _to_iso(row["created_at"]) or datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        return items
+
+    async def upsert_trending_scam(
+        self,
+        *,
+        slug: str,
+        title: str,
+        category: str,
+        target_type: str,
+        primary_language: Optional[str],
+        risk_level: str,
+        sample_pattern: Optional[str],
+        report_count: int,
+        advisory_en: str,
+        advisory_te: str,
+        evidence_summary: Dict[str, Any],
+        first_seen_at: datetime,
+        last_seen_at: datetime,
+    ) -> bool:
+        """Upsert one grouped trending scam record into public.trending_scams."""
+        if self.pool is None:
+            return False
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                """
+                INSERT INTO public.trending_scams (
+                    slug,
+                    title,
+                    category,
+                    target_type,
+                    primary_language,
+                    risk_level,
+                    sample_pattern,
+                    report_count,
+                    advisory_en,
+                    advisory_te,
+                    evidence_summary,
+                    is_active,
+                    first_seen_at,
+                    last_seen_at
+                )
+                VALUES (
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, true, $12, $13
+                )
+                ON CONFLICT (slug) DO UPDATE SET
+                    title = EXCLUDED.title,
+                    category = EXCLUDED.category,
+                    target_type = EXCLUDED.target_type,
+                    primary_language = EXCLUDED.primary_language,
+                    risk_level = EXCLUDED.risk_level,
+                    sample_pattern = EXCLUDED.sample_pattern,
+                    report_count = EXCLUDED.report_count,
+                    advisory_en = EXCLUDED.advisory_en,
+                    advisory_te = EXCLUDED.advisory_te,
+                    evidence_summary = EXCLUDED.evidence_summary,
+                    is_active = true,
+                    last_seen_at = EXCLUDED.last_seen_at,
+                    updated_at = timezone('utc', now())
+                """,
+                slug,
+                title,
+                category,
+                target_type,
+                primary_language,
+                risk_level,
+                sample_pattern,
+                max(0, int(report_count)),
+                advisory_en,
+                advisory_te,
+                json.dumps(evidence_summary or {}),
+                first_seen_at,
+                last_seen_at,
+            )
+        return True
+
+    async def list_trending_scams(self, *, limit: int = 20) -> List[Dict[str, Any]]:
+        """List active trending scam items ordered by report count and recency."""
+        if self.pool is None:
+            return []
+
+        async with self.pool.acquire() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT
+                    slug,
+                    title,
+                    category,
+                    target_type,
+                    primary_language,
+                    risk_level,
+                    sample_pattern,
+                    report_count,
+                    advisory_en,
+                    advisory_te,
+                    evidence_summary,
+                    first_seen_at,
+                    last_seen_at
+                FROM public.trending_scams
+                WHERE is_active = true
+                ORDER BY report_count DESC, last_seen_at DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+
+        return [
+            {
+                "slug": row["slug"],
+                "title": row["title"],
+                "category": row["category"],
+                "target_type": row["target_type"],
+                "primary_language": row["primary_language"],
+                "risk_level": row["risk_level"],
+                "sample_pattern": row["sample_pattern"],
+                "report_count": int(row["report_count"] or 0),
+                "advisory_en": row["advisory_en"],
+                "advisory_te": row["advisory_te"],
+                "evidence_summary": _parse_jsonb(row["evidence_summary"]),
+                "first_seen_at": _to_iso(row["first_seen_at"]) or datetime.now(timezone.utc).isoformat(),
+                "last_seen_at": _to_iso(row["last_seen_at"]) or datetime.now(timezone.utc).isoformat(),
+            }
+            for row in rows
+        ]
+
+    async def create_app_user(
+        self,
+        *,
+        email: str,
+        full_name: str,
+        password_hash: str,
+        role: str = "USER",
+    ) -> Optional[Dict[str, Any]]:
+        """Persist a new bcrypt-hashed user account in public.app_users."""
+        if self.pool is None:
+            return None
+
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                """
+                INSERT INTO public.app_users (email, full_name, password_hash, role, account_status)
+                VALUES ($1, $2, $3, $4, 'ACTIVE')
+                RETURNING id, email, full_name, role, account_status, created_at
+                """,
+                email,
+                full_name,
+                password_hash,
+                role,
+            )
+
+        if not row:
+            return None
+        return {
+            "id": str(row["id"]),
+            "email": row["email"],
+            "full_name": row["full_name"],
+            "role": row["role"],
+            "account_status": row["account_status"],
+            "created_at": _to_iso(row["created_at"]) or datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def get_app_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        """Fetch stored user record including password_hash strictly for server-side verification."""
+        if self.pool is None:
+            return None
+
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                """
+                SELECT id, email, full_name, password_hash, role, account_status, created_at
+                FROM public.app_users
+                WHERE LOWER(email) = LOWER($1)
+                LIMIT 1
+                """,
+                email,
+            )
+
+        if not row:
+            return None
+        return {
+            "id": str(row["id"]),
+            "email": row["email"],
+            "full_name": row["full_name"],
+            "password_hash": row["password_hash"],
+            "role": row["role"],
+            "account_status": row["account_status"],
+            "created_at": _to_iso(row["created_at"]) or datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def list_admin_scam_reports(self, *, limit: int = 100) -> List[Dict[str, Any]]:
+        """Admin-only view listing scam reports with moderation metadata."""
+        if self.pool is None:
+            return []
+
+        async with self.pool.acquire() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT
+                    id,
+                    owner_user_id,
+                    target_type,
+                    target_preview,
+                    canonical_target,
+                    category,
+                    description,
+                    evidence,
+                    status,
+                    created_at
+                FROM public.scam_reports
+                ORDER BY created_at DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+
+        items: List[Dict[str, Any]] = []
+        for row in rows:
+            evidence = _parse_jsonb(row["evidence"])
+            items.append(
+                {
+                    "id": str(row["id"]),
+                    "owner_user_id": row["owner_user_id"],
+                    "target_type": row["target_type"],
+                    "target_preview": row["target_preview"],
+                    "canonical_target": row["canonical_target"],
+                    "group_key": str(
+                        evidence.get("group_key")
+                        or f"{row['target_type'].lower()}:{row['category'].lower()}"
+                    ),
+                    "category": row["category"],
+                    "description": row["description"],
+                    "status": row["status"],
+                    "source": str(evidence.get("source") or "web"),
+                    "created_at": _to_iso(row["created_at"]) or datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        return items
+
+    async def update_scam_report_status(
+        self,
+        *,
+        report_id: str,
+        status: str,
+        moderation_note: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Update moderation status on an existing scam report."""
+        if self.pool is None:
+            return None
+
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                """
+                UPDATE public.scam_reports
+                SET status = $2,
+                    evidence = COALESCE(evidence, '{}'::jsonb) || $3::jsonb,
+                    updated_at = timezone('utc', now())
+                WHERE id = $1::uuid
+                RETURNING id, owner_user_id, target_type, target_preview, canonical_target, category, description, evidence, status, created_at
+                """,
+                report_id,
+                status,
+                json.dumps({"moderation_note": moderation_note} if moderation_note else {}),
+            )
+
+        if not row:
+            return None
+        evidence = _parse_jsonb(row["evidence"])
+        return {
+            "id": str(row["id"]),
+            "owner_user_id": row["owner_user_id"],
+            "target_type": row["target_type"],
+            "target_preview": row["target_preview"],
+            "canonical_target": row["canonical_target"],
+            "group_key": str(
+                evidence.get("group_key")
+                or f"{row['target_type'].lower()}:{row['category'].lower()}"
+            ),
+            "category": row["category"],
+            "description": row["description"],
+            "status": row["status"],
+            "source": str(evidence.get("source") or "web"),
+            "created_at": _to_iso(row["created_at"]) or datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def record_rbac_audit_event(
+        self,
+        *,
+        owner_user_id: Optional[str],
+        actor_role: Optional[str],
+        event_type: str,
+        action: str,
+        details: Optional[Dict[str, Any]] = None,
+        ip_address: Optional[str] = None,
+        request_id: Optional[str] = None,
+    ) -> str:
+        """Persist an R4 security/moderation audit event including actor_role."""
+        if self.pool is None:
+            return ""
+        event_id = str(uuid4())
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                """
+                INSERT INTO public.audit_events
+                    (id, owner_user_id, actor_role, event_type, action, details, ip_address, request_id)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                """,
+                event_id,
+                owner_user_id,
+                actor_role,
+                event_type,
+                action,
+                json.dumps(details or {}),
+                ip_address,
+                request_id,
+            )
+        return event_id
+
+    async def list_audit_events(self, *, limit: int = 100) -> List[Dict[str, Any]]:
+        """Query audit events ordered newest-first for ADMIN/OWNER inspection."""
+        if self.pool is None:
+            return []
+
+        async with self.pool.acquire() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT
+                    id,
+                    owner_user_id,
+                    actor_role,
+                    event_type,
+                    action,
+                    details,
+                    ip_address,
+                    request_id,
+                    created_at
+                FROM public.audit_events
+                ORDER BY created_at DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+
+        return [
+            {
+                "id": str(row["id"]),
+                "owner_user_id": row["owner_user_id"],
+                "actor_role": row["actor_role"],
+                "event_type": row["event_type"],
+                "action": row["action"],
+                "details": _parse_jsonb(row["details"]),
+                "ip_address": row["ip_address"],
+                "request_id": row["request_id"],
+                "created_at": _to_iso(row["created_at"]) or datetime.now(timezone.utc).isoformat(),
+            }
+            for row in rows
+        ]

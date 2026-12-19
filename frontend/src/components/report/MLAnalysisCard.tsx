@@ -24,6 +24,18 @@ export const MLAnalysisCard: React.FC<MLAnalysisCardProps> = ({
   const mlStatus =
     typeof evaluationMetadata?.status === 'string' ? evaluationMetadata.status : null;
   const isInformationalBaseline = isInformationalMLBaseline(evaluationMetadata);
+  const evalMetrics =
+    evaluationMetadata &&
+    typeof evaluationMetadata.evaluation_metrics === 'object' &&
+    evaluationMetadata.evaluation_metrics !== null
+      ? (evaluationMetadata.evaluation_metrics as Record<string, unknown>)
+      : null;
+  const f1Metric =
+    evalMetrics && typeof evalMetrics.f1_score === 'number' ? evalMetrics.f1_score : null;
+  const precisionMetric =
+    evalMetrics && typeof evalMetrics.precision === 'number' ? evalMetrics.precision : null;
+  const recallMetric =
+    evalMetrics && typeof evalMetrics.recall === 'number' ? evalMetrics.recall : null;
 
   return (
     <Card variant="default">
@@ -87,6 +99,28 @@ export const MLAnalysisCard: React.FC<MLAnalysisCardProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Evaluated Model Performance Metrics (R2) */}
+        {!isInformationalBaseline && f1Metric !== null && (
+          <div className="grid grid-cols-3 gap-2 text-center text-xs font-mono">
+            <div className="px-2.5 py-1.5 rounded bg-surface-subtle border border-border-subtle">
+              <span className="text-content-muted block text-[10px]">Holdout F1</span>
+              <span className="text-content-primary font-semibold">{f1Metric.toFixed(4)}</span>
+            </div>
+            <div className="px-2.5 py-1.5 rounded bg-surface-subtle border border-border-subtle">
+              <span className="text-content-muted block text-[10px]">Precision</span>
+              <span className="text-content-primary font-semibold">
+                {precisionMetric !== null ? precisionMetric.toFixed(4) : '—'}
+              </span>
+            </div>
+            <div className="px-2.5 py-1.5 rounded bg-surface-subtle border border-border-subtle">
+              <span className="text-content-muted block text-[10px]">Recall</span>
+              <span className="text-content-primary font-semibold">
+                {recallMetric !== null ? recallMetric.toFixed(4) : '—'}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* URL Feature Weights (if present) */}
         {topFeatures && topFeatures.length > 0 && (

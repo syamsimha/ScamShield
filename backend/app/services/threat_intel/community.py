@@ -1,20 +1,24 @@
-"""Local community-feed providers for URLhaus and OpenPhish.
+"""Local community-feed providers for OpenPhish and URLhaus snapshots.
 
-These providers read the in-process snapshot. They do not download a feed during a scan,
-so a missing snapshot is PROVIDER_UNAVAILABLE rather than a fabricated CLEAN result.
+Lookups execute strictly in volatile memory (<1ms) against ingested local snapshots.
+Unloaded or stale snapshots report PROVIDER_UNAVAILABLE, never fabricated CLEAN.
 """
 
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 
 from app.schemas.enums import IntelVerdict, ProviderStatus
 from app.services.threat_intel.base import BaseThreatIntelProvider, ProviderQueryResult
-from app.services.threat_intel.local_feed_store import FEED_OPENPHISH, FEED_URLHAUS, LocalThreatFeedStore
+from app.services.threat_intel.local_feed_store import (
+    FEED_OPENPHISH,
+    FEED_URLHAUS,
+    LocalThreatFeedStore,
+)
 
 
 class LocalCommunityFeedProvider(BaseThreatIntelProvider):
-    """Membership test against one ingested public threat feed."""
+    """Exact URL membership lookup against one locally ingested community threat feed."""
 
     def __init__(
         self,
@@ -49,13 +53,27 @@ class LocalCommunityFeedProvider(BaseThreatIntelProvider):
             "ingestion": "local_community_feed",
             "entry_count": found.entry_count,
             "fetched_at": found.fetched_at,
+            "last_successful_update": found.fetched_at,
+            "cache_age_seconds": found.cache_age_seconds,
+            "feed_availability": found.feed_availability,
             "source_url": found.source_url,
         }
+        if found.last_refresh_error:
+            evidence["last_refresh_error"] = found.last_refresh_error
+
         if found.state == "MATCH":
+            stale_suffix = (
+                " (matched from stale cached snapshot; feed refresh pending)"
+                if found.feed_availability == "MATCH_FROM_STALE_CACHE"
+                else ""
+            )
             return ProviderQueryResult(
                 status=ProviderStatus.AVAILABLE_FLAGGED,
                 source_verdict=IntelVerdict.MALICIOUS,
-                threat_details=f"Listed on the {self.provider_name} community feed ({self.threat_label}).",
+                threat_details=(
+                    f"Confirmed match on the {self.provider_name} Community Feed "
+                    f"({self.threat_label}){stale_suffix}."
+                ),
                 raw_evidence={**evidence, "matched": True},
             )
         if found.state == "ABSENT":

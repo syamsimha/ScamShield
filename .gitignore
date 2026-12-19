@@ -121,4 +121,6 @@ ml/models/artifacts/*.bin
 logs/
 temp/
 tmp/
+.cache/
+backend/.cache/
 
