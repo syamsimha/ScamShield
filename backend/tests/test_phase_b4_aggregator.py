@@ -129,21 +129,26 @@ class TestPhaseB4CacheAndDBOutage:
             cache=l1,
             repository=l2,
         )
+        agg1.feed_store.install_snapshot(
+            "openphish",
+            "https://known-phish.example/login\n",
+            source_url="https://openphish.com/feed.txt",
+        )
 
-        # 1. Cold start -> hits all 4 upstream providers, populates L1 and L2
+        # 1. Cold start -> hits 4 upstream APIs + local OpenPhish snapshot; populates L1 & L2 for API providers
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(_clean_4_provider_handler(calls))
         ) as client:
             r1 = await agg1.inspect_url("https://clean.example/docs", client=client, sanitized_lookup=True)
 
-        assert len(r1) == 4
+        assert len(r1) == 5
         assert sum(calls.values()) == 4
         assert all(item.from_cache is False for item in r1)
         assert all(item.sanitized_lookup is True for item in r1)
         assert l2.write_calls == 4
         assert ThreatIntelAggregator.aggregate_verdict(r1) == IntelVerdict.CLEAN
 
-        # 2. Warm L1 -> hits L1 cache, zero L2 extra reads, zero HTTP calls
+        # 2. Warm L1 -> hits L1 cache for 4 API providers, zero L2 extra reads, zero HTTP calls
         l2_reads_before = l2.read_calls
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(_clean_4_provider_handler(calls))
@@ -152,7 +157,12 @@ class TestPhaseB4CacheAndDBOutage:
 
         assert sum(calls.values()) == 4
         assert l2.read_calls == l2_reads_before
-        assert all(item.from_cache is True for item in r2)
+        by_name_r2 = {item.provider_name: item for item in r2}
+        assert all(
+            by_name_r2[name].from_cache is True
+            for name in ("VirusTotal", "Google Web Risk", "URLhaus", "PhishTank")
+        )
+        assert by_name_r2["OpenPhish"].from_cache is False
 
         # 3. Fresh instance with empty L1 -> hits L2 Supabase cache and backfills L1, zero HTTP calls
         fresh_l1 = ThreatIntelCache(default_ttl_hours=2)
@@ -161,13 +171,22 @@ class TestPhaseB4CacheAndDBOutage:
             cache=fresh_l1,
             repository=l2,
         )
+        agg2.feed_store.install_snapshot(
+            "openphish",
+            "https://known-phish.example/login\n",
+            source_url="https://openphish.com/feed.txt",
+        )
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(_clean_4_provider_handler(calls))
         ) as client:
             r3 = await agg2.inspect_url("https://clean.example/docs", client=client)
 
         assert sum(calls.values()) == 4
-        assert all(item.from_cache is True for item in r3)
+        by_name_r3 = {item.provider_name: item for item in r3}
+        assert all(
+            by_name_r3[name].from_cache is True
+            for name in ("VirusTotal", "Google Web Risk", "URLhaus", "PhishTank")
+        )
         assert fresh_l1.size() == 4
         telemetry = {t.provider_name: t for t in agg2.get_provider_health()}
         assert telemetry["VirusTotal"].last_cache_result == "L2_HIT"
@@ -183,13 +202,18 @@ class TestPhaseB4CacheAndDBOutage:
             cache=l1,
             repository=failing_l2,
         )
+        agg.feed_store.install_snapshot(
+            "openphish",
+            "https://known-phish.example/login\n",
+            source_url="https://openphish.com/feed.txt",
+        )
 
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(_clean_4_provider_handler(calls))
         ) as client:
             reports = await agg.inspect_url("https://resilient.example/", client=client)
 
-        assert len(reports) == 4
+        assert len(reports) == 5
         assert sum(calls.values()) == 4
         assert ThreatIntelAggregator.aggregate_verdict(reports) == IntelVerdict.CLEAN
 
@@ -437,8 +461,8 @@ class TestFiveStateVerdictAndRiskEngine:
             health_res = client.get("/api/v1/health/providers")
             assert health_res.status_code == 200
             h_body = health_res.json()
-            assert h_body["configured_count"] == 3
-            assert h_body["total_count"] == 4
+            assert h_body["configured_count"] == 4
+            assert h_body["total_count"] == 5
             by_name = {p["provider_name"]: p for p in h_body["providers"]}
             assert by_name["VirusTotal"]["operational_status"] == "HEALTHY"
             assert by_name["VirusTotal"]["last_source_verdict"] == "MALICIOUS"
@@ -447,8 +471,124 @@ class TestFiveStateVerdictAndRiskEngine:
             assert by_name["URLhaus"]["operational_status"] == "HEALTHY"
             assert by_name["PhishTank"]["operational_status"] == "UNCONFIGURED"
             assert by_name["PhishTank"]["last_response_time_ms"] is None
+            assert by_name["OpenPhish"]["auth_mode"] == "UNAUTHENTICATED"
             assert "[OTP-REDACTED]" not in scan_res.text
             for secret in ("vt_secret", "wr_secret", "uh_secret"):
                 assert secret not in health_res.text
                 assert secret not in scan_res.text
+
+
+class TestCommunityFeedIngestionAndQuorum:
+    @pytest.mark.asyncio
+    async def test_openphish_redirect_and_blocked_arbitrary_redirect(self):
+        from app.services.threat_intel.local_feed_store import FEED_OPENPHISH, FEED_URLHAUS, LocalThreatFeedStore
+
+        settings = Settings(ENVIRONMENT="test", INTEL_RETRY_BASE_DELAY_SECONDS=0.0)
+        store = LocalThreatFeedStore(settings)
+
+        async def openphish_redirect_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "openphish.com":
+                return httpx.Response(
+                    302,
+                    headers={"Location": "https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt"},
+                )
+            if request.url.host == "raw.githubusercontent.com":
+                return httpx.Response(200, text="https://evil-phish.example/login\n")
+            return httpx.Response(404)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(openphish_redirect_handler)) as c1:
+            snap = await store.refresh(FEED_OPENPHISH, client=c1)
+
+        assert snap.entry_count == 1
+        assert store.lookup(FEED_OPENPHISH, "https://evil-phish.example/login").state == "MATCH"
+        assert store.lookup(FEED_OPENPHISH, "https://docs.python.org/").state == "ABSENT"
+
+        async def unsafe_redirect_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+
+        with pytest.raises(ValueError, match="FEED_REDIRECT_BLOCKED"):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(unsafe_redirect_handler)) as c2:
+                await store.refresh(FEED_OPENPHISH, client=c2)
+
+        async def gone_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(410)
+
+        with pytest.raises(ValueError, match="FEED_HTTP_410"):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(gone_handler)) as c3:
+                await store.refresh(FEED_URLHAUS, client=c3)
+        assert store.lookup(FEED_URLHAUS, "https://docs.python.org/").state == "UNAVAILABLE"
+
+    @pytest.mark.asyncio
+    async def test_urlhaus_authenticated_recent_json_ingestion_and_stale_snapshot_rules(self):
+        from app.services.threat_intel.local_feed_store import FEED_OPENPHISH, FEED_URLHAUS, LocalThreatFeedStore
+
+        seen_headers = []
+
+        async def uh_recent_handler(request: httpx.Request) -> httpx.Response:
+            seen_headers.append(dict(request.headers))
+            return httpx.Response(
+                200,
+                json={
+                    "query_status": "ok",
+                    "urls": [
+                        {"url": "http://malware-drop.example/payload.exe"},
+                        {"url": "https://phish-loader.example/bin"},
+                    ],
+                },
+            )
+
+        settings = Settings(ENVIRONMENT="test", URLHAUS_API_KEY="uh_secret_key_777")
+        store = LocalThreatFeedStore(settings)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(uh_recent_handler)) as client:
+            snap = await store.refresh(FEED_URLHAUS, client=client)
+
+        assert seen_headers[0].get("auth-key") == "uh_secret_key_777"
+        assert snap.entry_count == 2
+        assert store.lookup(FEED_URLHAUS, "http://malware-drop.example/payload.exe").state == "MATCH"
+
+        # Stale snapshot still flags positive hits, never clears URLs
+        stale_ts = datetime.now(timezone.utc) - timedelta(hours=72)
+        store.install_snapshot(
+            FEED_OPENPHISH,
+            "https://stale-match.example/phish\n",
+            source_url="https://openphish.com/feed.txt",
+            fetched_at=stale_ts,
+        )
+        assert store.lookup(FEED_OPENPHISH, "https://stale-match.example/phish").state == "MATCH"
+        assert store.lookup(FEED_OPENPHISH, "https://clean.example/").state == "STALE"
+
+    @pytest.mark.asyncio
+    async def test_vt_urlhaus_openphish_quorum_clean_without_webrisk_or_phishtank_keys(self):
+        calls = {}
+        settings = Settings(
+            ENVIRONMENT="test",
+            VIRUSTOTAL_API_KEY="vt_key_test",
+            URLHAUS_API_KEY="uh_key_test",
+            GOOGLE_WEB_RISK_API_KEY="bad_key_disabled",
+            GOOGLE_WEB_RISK_ENABLED=False,
+            PHISHTANK_API_KEY=None,
+            PHISHTANK_ALLOW_UNAUTHENTICATED=False,
+            INTEL_RETRY_BASE_DELAY_SECONDS=0.0,
+        )
+        agg = ThreatIntelAggregator(settings=settings, cache=ThreatIntelCache(default_ttl_hours=1))
+        agg.feed_store.install_snapshot(
+            "openphish",
+            "https://evil-openphish.example/steal\n",
+            source_url="https://openphish.com/feed.txt",
+        )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(_clean_4_provider_handler(calls))
+        ) as client:
+            reports = await agg.inspect_url("https://docs.python.org/", client=client)
+
+        by_name = {r.provider_name: r for r in reports}
+        assert by_name["Google Web Risk"].status == ProviderStatus.UNCONFIGURED
+        assert by_name["PhishTank"].status == ProviderStatus.UNCONFIGURED
+        assert by_name["VirusTotal"].source_verdict == IntelVerdict.CLEAN
+        assert by_name["URLhaus"].source_verdict == IntelVerdict.CLEAN
+        assert by_name["OpenPhish"].source_verdict == IntelVerdict.CLEAN
+        assert ThreatIntelAggregator.aggregate_verdict(reports) == IntelVerdict.CLEAN
+        assert "webrisk.googleapis.com" not in calls
+        assert "checkurl.phishtank.com" not in calls
 

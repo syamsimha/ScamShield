@@ -1,17 +1,18 @@
 """Phase B.4 Multi-Source Threat Intelligence Aggregator for ScamShield AI.
 
 Architecture & Security Mandates:
-- Queries the four supported providers concurrently via asyncio.gather:
-  1. VirusTotal API v3 (passive GET /urls/{id})
-  2. Google Web Risk Lookup API v1 (uris:search)
-  3. abuse.ch URLhaus API v1
-  4. PhishTank CheckURL API
-  (Deprecated Google Safe Browsing v4 is excluded from active scans.)
-- Enforces tiered caching: L1 (in-memory TTL cache) -> L2 (Supabase PostgreSQL threat_intel_cache) -> Provider API.
+- Queries operational providers concurrently via asyncio.gather:
+  1. VirusTotal API v3 when a key is configured (preserved; never invented)
+  2. Google Web Risk Lookup API v1 when a key is configured (optional, not an R1 dependency)
+  3. URLhaus: authenticated API when a key is configured, otherwise the public text feed
+  4. PhishTank CheckURL when configured (optional, not an R1 dependency)
+  5. OpenPhish public community feed (local snapshot)
+- Google Web Risk and PhishTank credentials are not required for R1. When absent they
+  report UNCONFIGURED and are excluded from the CLEAN quorum. They are never treated as SAFE.
+- Local community-feed lookups are not cached in L1/L2 so a scheduled refresh takes effect
+  on the next scan. API lookups keep L1 then L2 then upstream.
 - Never caches TIMEOUT, ERROR, UNCONFIGURED, PROVIDER_UNAVAILABLE, INVALID_CREDENTIALS, or cooldown responses.
-- Gracefully degrades if L2 PostgreSQL cache is unavailable without failing scans.
-- Exposes non-secret provider health, latency, cooldown, and cache hit/miss telemetry.
-- Implements strict 5-state IntelVerdict aggregation (MALICIOUS, SUSPICIOUS, CLEAN, UNKNOWN, PROVIDER_UNAVAILABLE).
+- A community feed that has not been ingested returns PROVIDER_UNAVAILABLE, never CLEAN.
 """
 
 import asyncio
@@ -32,12 +33,27 @@ from app.services.threat_intel.cache import (
     is_inactive_unknown_record,
     parse_iso_utc,
 )
+from app.services.threat_intel.base import is_valid_credential_value
+from app.services.threat_intel.community import (
+    LocalCommunityFeedProvider,
+    build_openphish_provider,
+    build_urlhaus_community_provider,
+)
+from app.services.threat_intel.local_feed_store import LocalThreatFeedStore
 from app.services.threat_intel.phishtank import PhishTankClient
 from app.services.threat_intel.urlhaus import URLhausClient
 from app.services.threat_intel.virustotal import VirusTotalClient
 from app.services.threat_intel.webrisk import GoogleWebRiskClient
 
 logger = logging.getLogger(__name__)
+
+
+def _initial_operational_status(provider: BaseThreatIntelProvider) -> str:
+    if not provider.is_configured:
+        return "UNCONFIGURED"
+    if isinstance(provider, LocalCommunityFeedProvider) and not provider.feed_ready:
+        return "DEGRADED"
+    return "READY"
 
 
 def _effective_source_verdict(report: ProviderReport) -> IntelVerdict:
@@ -59,6 +75,7 @@ class ThreatIntelAggregator:
         settings: Optional[Settings] = None,
         cache: Optional[ThreatIntelCache] = None,
         repository: Optional[Any] = None,
+        feed_store: Optional[LocalThreatFeedStore] = None,
     ):
         self.settings = settings or get_settings()
         self.cache = cache or get_threat_intel_cache(
@@ -66,6 +83,7 @@ class ThreatIntelAggregator:
         )
         self._repository = repository
         self.timeout_seconds = self.settings.INTEL_TIMEOUT_SECONDS
+        self.feed_store = feed_store or LocalThreatFeedStore(self.settings)
 
         resilience_kwargs = {
             "connect_timeout_seconds": self.settings.INTEL_CONNECT_TIMEOUT_SECONDS,
@@ -75,25 +93,43 @@ class ThreatIntelAggregator:
             "default_cooldown_seconds": self.settings.INTEL_DEFAULT_COOLDOWN_SECONDS,
         }
 
+        if is_valid_credential_value(self.settings.URLHAUS_API_KEY):
+            urlhaus_provider: BaseThreatIntelProvider = URLhausClient(
+                api_key=self.settings.URLHAUS_API_KEY,
+                **resilience_kwargs,
+            )
+        else:
+            urlhaus_provider = build_urlhaus_community_provider(self.feed_store, **resilience_kwargs)
+
         self.providers: List[BaseThreatIntelProvider] = [
             VirusTotalClient(
                 api_key=self.settings.VIRUSTOTAL_API_KEY,
                 **resilience_kwargs,
             ),
             GoogleWebRiskClient(
-                api_key=self.settings.GOOGLE_WEB_RISK_API_KEY,
+                api_key=(
+                    self.settings.GOOGLE_WEB_RISK_API_KEY
+                    if self.settings.GOOGLE_WEB_RISK_ENABLED
+                    else None
+                ),
                 **resilience_kwargs,
             ),
-            URLhausClient(
-                api_key=self.settings.URLHAUS_API_KEY,
-                **resilience_kwargs,
-            ),
+            urlhaus_provider,
             PhishTankClient(
-                api_key=self.settings.PHISHTANK_API_KEY,
-                allow_unauthenticated=self.settings.PHISHTANK_ALLOW_UNAUTHENTICATED,
+                api_key=(
+                    self.settings.PHISHTANK_API_KEY
+                    if self.settings.PHISHTANK_ENABLED
+                    else None
+                ),
+                allow_unauthenticated=(
+                    self.settings.PHISHTANK_ALLOW_UNAUTHENTICATED
+                    if self.settings.PHISHTANK_ENABLED
+                    else False
+                ),
                 user_agent=self.settings.PHISHTANK_USER_AGENT,
                 **resilience_kwargs,
             ),
+            build_openphish_provider(self.feed_store, **resilience_kwargs),
         ]
 
         self._telemetry_lock = threading.Lock()
@@ -103,7 +139,7 @@ class ThreatIntelAggregator:
                 provider_slug=ThreatIntelCache.generate_provider_slug(provider.provider_name),
                 configured=provider.is_configured,
                 auth_mode=provider.auth_mode,
-                operational_status="READY" if provider.is_configured else "UNCONFIGURED",
+                operational_status=_initial_operational_status(provider),
                 cooldown_active=provider.is_in_cooldown,
                 cooldown_remaining_seconds=round(provider.cooldown_remaining_seconds, 2),
             )
@@ -209,6 +245,12 @@ class ThreatIntelAggregator:
                     op_status = "UNCONFIGURED"
                 elif in_cooldown:
                     op_status = "COOLDOWN"
+                elif (
+                    isinstance(provider, LocalCommunityFeedProvider)
+                    and entry.last_status is None
+                    and not in_cooldown
+                ):
+                    op_status = "READY" if provider.feed_ready else "DEGRADED"
                 elif op_status == "COOLDOWN" and not in_cooldown:
                     op_status = "READY" if entry.last_status is None else "DEGRADED"
 
@@ -270,6 +312,32 @@ class ThreatIntelAggregator:
         # 1. Fail closed immediately when provider credentials are missing
         if not provider.is_configured:
             report = provider.create_unconfigured_report()
+            self._record_upstream_outcome(provider, report, count_cache_miss=False)
+            return report
+
+        # Community snapshots are the cache. Skip L1/L2 so a refresh is visible on the next scan
+        # and a missing snapshot cannot be stored as a clean API result.
+        if isinstance(provider, LocalCommunityFeedProvider):
+            try:
+                raw_report = await provider.check_url(canonical_url, client=client)
+                report = raw_report.model_copy(
+                    update={
+                        "sanitized_lookup": sanitized_lookup or raw_report.sanitized_lookup,
+                        "source_verdict": _effective_source_verdict(raw_report),
+                    }
+                )
+            except Exception as exc:
+                report = ProviderReport(
+                    provider_name=provider.provider_name,
+                    status=ProviderStatus.ERROR,
+                    source_verdict=IntelVerdict.PROVIDER_UNAVAILABLE,
+                    response_time_ms=0,
+                    threat_details=None,
+                    check_timestamp=datetime.now(timezone.utc).isoformat(),
+                    error_category=f"INTERNAL_TASK_ERROR_{type(exc).__name__.upper()}",
+                    sanitized_lookup=sanitized_lookup,
+                    raw_evidence=None,
+                )
             self._record_upstream_outcome(provider, report, count_cache_miss=False)
             return report
 
@@ -392,7 +460,7 @@ class ThreatIntelAggregator:
         *,
         sanitized_lookup: bool = False,
     ) -> List[ProviderReport]:
-        """Concurrently query all four threat intelligence feeds for a sanitized URL."""
+        """Concurrently query every configured threat intelligence provider for a sanitized URL."""
         if client is not None:
             tasks = [
                 self._query_single_provider(
@@ -445,9 +513,13 @@ class ThreatIntelAggregator:
         - Any MALICIOUS report overrides clean reports -> MALICIOUS.
         - Else any SUSPICIOUS report -> SUSPICIOUS.
         - Else any UNKNOWN report -> UNKNOWN (never treated as CLEAN).
-        - Else if zero CLEAN reports -> PROVIDER_UNAVAILABLE.
-        - Else CLEAN only when at least 2 providers participated AND every provider returned CLEAN.
-          (One clean provider alone or mixed CLEAN + PROVIDER_UNAVAILABLE resolves to UNKNOWN.)
+        - UNCONFIGURED providers are omitted from the CLEAN quorum. They are not CLEAN,
+          and missing Google Web Risk or PhishTank credentials do not by themselves block R1.
+        - ERROR and TIMEOUT stay in the quorum, so a failed provider cannot be ignored.
+        - CLEAN only when at least 2 participating providers returned CLEAN and none of
+          those participating providers returned anything else.
+        - One CLEAN provider, or CLEAN mixed with ERROR/TIMEOUT, resolves to UNKNOWN.
+        - No participating providers -> PROVIDER_UNAVAILABLE.
         """
         if not reports:
             return IntelVerdict.PROVIDER_UNAVAILABLE
@@ -461,14 +533,19 @@ class ThreatIntelAggregator:
         if IntelVerdict.UNKNOWN in verdicts:
             return IntelVerdict.UNKNOWN
 
-        clean_count = sum(1 for v in verdicts if v == IntelVerdict.CLEAN)
-        if clean_count == 0:
+        participating = [
+            verdict
+            for report, verdict in zip(reports, verdicts)
+            if report.status != ProviderStatus.UNCONFIGURED
+        ]
+        if not participating:
             return IntelVerdict.PROVIDER_UNAVAILABLE
-
-        if clean_count >= 2 and all(v == IntelVerdict.CLEAN for v in verdicts):
+        if all(verdict == IntelVerdict.PROVIDER_UNAVAILABLE for verdict in participating):
+            return IntelVerdict.PROVIDER_UNAVAILABLE
+        if len(participating) >= 2 and all(verdict == IntelVerdict.CLEAN for verdict in participating):
             return IntelVerdict.CLEAN
 
-        # Single clean provider or partial provider unavailability cannot prove safety.
+        # Single clean provider or partial provider failure cannot prove safety.
         return IntelVerdict.UNKNOWN
 
     @staticmethod

@@ -65,11 +65,24 @@ class Settings(BaseSettings):
     # Threat Intelligence API Keys
     VIRUSTOTAL_API_KEY: Optional[str] = None
     GOOGLE_WEB_RISK_API_KEY: Optional[str] = None
+    GOOGLE_WEB_RISK_ENABLED: bool = Field(default=True)
     GOOGLE_SAFE_BROWSING_API_KEY: Optional[str] = None
     URLHAUS_API_KEY: Optional[str] = None
     PHISHTANK_API_KEY: Optional[str] = None
+    PHISHTANK_ENABLED: bool = Field(default=True)
     PHISHTANK_ALLOW_UNAUTHENTICATED: bool = Field(default=False)
     PHISHTANK_USER_AGENT: str = Field(default="phishtank/scamshield-ai")
+
+    # Public community feeds. These do not require API keys and are not a substitute
+    # for an unconfigured Google Web Risk or PhishTank credential.
+    URLHAUS_FEED_URL: str = Field(default="https://urlhaus.abuse.ch/downloads/text_online/")
+    URLHAUS_RECENT_API_URL: str = Field(default="https://urlhaus-api.abuse.ch/v1/urls/recent/limit/1000/")
+    OPENPHISH_FEED_URL: str = Field(default="https://openphish.com/feed.txt")
+    THREAT_FEED_REFRESH_SECONDS: int = Field(default=900, ge=60, le=86400)
+    THREAT_FEED_MAX_AGE_SECONDS: int = Field(default=129600, ge=300, le=604800)
+    THREAT_FEED_HTTP_TIMEOUT_SECONDS: float = Field(default=30.0, gt=1.0, le=120.0)
+    THREAT_FEED_AUTO_REFRESH: bool = Field(default=True)
+    THREAT_FEED_USER_AGENT: str = Field(default="ScamShieldAI/1.0 (community-feed-ingest)")
 
     # Scanner Timeouts, Resilience & Limits
     INTEL_CONNECT_TIMEOUT_SECONDS: float = Field(default=1.5, gt=0.0, le=10.0)

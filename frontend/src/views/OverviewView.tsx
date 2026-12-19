@@ -155,7 +155,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
                 </Badge>
               </div>
               <p className="text-xs text-content-muted">
-                VirusTotal v3, Google Web Risk, URLhaus, and PhishTank multi-source IoC verification.
+                VirusTotal v3, URLhaus, OpenPhish community feed, and optional Web Risk / PhishTank feeds.
               </p>
             </CardContent>
           </Card>
@@ -212,7 +212,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
           <h2 className="text-xs font-mono font-medium text-content-muted uppercase tracking-wider mb-3">
             Threat Intelligence Feed Telemetry
           </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
             {health.provider_telemetry.map((provider) => {
               const badgeVariant = !provider.configured
                 ? 'neutral'

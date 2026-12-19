@@ -25,6 +25,8 @@ const ERROR_EXPLANATIONS: Record<string, string> = {
   BAD_REQUEST_HTTP_400: 'Provider rejected lookup format (HTTP 400).',
   RATE_LIMITED_HTTP_429: 'Rate limit reached (HTTP 429); cooldown activated.',
   RATE_LIMITED_HTTP_509: 'PhishTank rate threshold exceeded (HTTP 509); cooldown activated.',
+  FEED_NOT_LOADED: 'Community feed has not been ingested yet; absence is not treated as clean.',
+  FEED_STALE: 'Community feed snapshot is past its freshness window; absence is not treated as clean.',
 };
 
 export function resolveProviderVerdict(report: ProviderReport): IntelVerdict {
@@ -246,4 +248,20 @@ export function getExtractedUrlStatusMeta(
         summary: 'An inspection failure prevented verification; cannot assume safe.',
       };
   }
+}
+
+export function isInformationalMLBaseline(
+  evaluationMetadata?: Record<string, unknown> | null
+): boolean {
+  if (!evaluationMetadata) return false;
+  const provenance =
+    typeof evaluationMetadata.provenance === 'string' ? evaluationMetadata.provenance : null;
+  const trainingStatus =
+    typeof evaluationMetadata.training_status === 'string'
+      ? evaluationMetadata.training_status
+      : null;
+  return (
+    provenance === 'HEURISTIC_BASELINE' ||
+    trainingStatus === 'BLOCKED_PENDING_VERIFIED_DATASET'
+  );
 }

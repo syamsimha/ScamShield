@@ -27,6 +27,7 @@ from app.db.connection import DatabaseManager
 from app.db.repository import ScanRepository
 from app.services.threat_intel.aggregator import ThreatIntelAggregator
 from app.services.threat_intel.cache import ThreatIntelCache
+from app.services.threat_intel.local_feed_store import CommunityFeedScheduler
 
 logger = logging.getLogger("scamshield.main")
 
@@ -50,9 +51,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         cache=ThreatIntelCache(default_ttl_hours=settings.INTEL_CACHE_TTL_HOURS),
         repository=ScanRepository(app.state.database),
     )
+    app.state.feed_scheduler = None
+    if settings.THREAT_FEED_AUTO_REFRESH and not settings.is_testing:
+        app.state.feed_scheduler = CommunityFeedScheduler(
+            app.state.threat_intel.feed_store,
+            settings,
+        )
+        app.state.feed_scheduler.start()
 
     yield
 
+    if app.state.feed_scheduler is not None:
+        await app.state.feed_scheduler.stop()
     await app.state.database.stop()
     logger.info("Shutting down ScamShield AI Backend gracefully.")
 

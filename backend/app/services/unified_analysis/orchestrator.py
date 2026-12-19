@@ -41,32 +41,37 @@ class UnifiedAnalysisOrchestrator:
     async def analyze(self, request: AnalyzeRequest) -> AnalyzeResponse:
         if request.target_type == TargetType.MESSAGE:
             raw_message = request.message_text or ""
-            ssrf_blocked = False
-            ssrf_findings = []
             for raw_url in MessageFeatureExtractor.extract_urls(raw_message):
                 candidate = raw_url.strip() if "://" in raw_url else f"http://{raw_url.strip()}"
                 try:
                     norm = URLNormalizer.normalize(candidate, raise_on_error=True)
                     if norm.is_valid and norm.components is not None:
-                        ssrf_check = SSRFGuard.validate_target(norm, raise_on_error=self.raise_on_ssrf)
-                        if not ssrf_check.is_safe:
-                            ssrf_blocked = True
+                        SSRFGuard.validate_target(norm, raise_on_error=self.raise_on_ssrf)
                 except URLNormalizationError:
                     continue
 
-            try:
-                message_result = MessageAnalyzer.analyze(raw_message)
-            except Exception as exc:
-                logger.warning("Unified message analyzer failed: %s", type(exc).__name__)
-                bundle = EvidenceCombiner.combine()
-                bundle.evidence_status["message_nlp"] = "ERROR"
-            else:
-                bundle = EvidenceCombiner.combine(
-                    message_analysis=message_result,
-                    additional_findings=ssrf_findings,
-                    ssrf_blocked_override=ssrf_blocked,
-                )
-            return RiskEngine.score(bundle, TargetType.MESSAGE)
+            from app.schemas.message_scan import MessageScanRequest
+            from app.services.inspection_orchestrator import InspectionOrchestrator
+
+            inspection = InspectionOrchestrator(
+                classifier=self.classifier,
+                threat_intel=self.threat_intel,
+            )
+            msg_res = await inspection.scan_message(
+                MessageScanRequest(message_text=raw_message)
+            )
+            return AnalyzeResponse(
+                target_type=TargetType.MESSAGE,
+                risk_score=msg_res.risk_score,
+                risk_band=RiskEngine.classify_risk_band(msg_res.risk_score),
+                verdict=msg_res.verdict,
+                confidence_level=msg_res.confidence_level,
+                threat_intel_verdict=msg_res.threat_intel_verdict,
+                findings=msg_res.findings,
+                provider_reports=msg_res.threat_intelligence,
+                evidence_status=msg_res.evidence_status,
+                reasoning_summary=msg_res.reasoning_summary,
+            )
 
         return await self._analyze_url(request.url or "")
 

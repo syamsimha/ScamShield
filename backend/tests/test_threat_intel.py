@@ -426,7 +426,8 @@ class TestThreatIntelAggregator:
 
     @pytest.mark.asyncio
     async def test_all_unconfigured_providers(self):
-        # Settings with no API keys configured
+        # Settings with no API keys configured: keyed APIs stay UNCONFIGURED,
+        # keyless community feeds report ERROR (FEED_NOT_LOADED) rather than fake CLEAN.
         test_settings = Settings(
             VIRUSTOTAL_API_KEY=None,
             GOOGLE_WEB_RISK_API_KEY=None,
@@ -436,14 +437,20 @@ class TestThreatIntelAggregator:
         aggregator = ThreatIntelAggregator(settings=test_settings)
         reports = await aggregator.inspect_url("https://example.com/check")
 
-        assert len(reports) == 4
+        assert len(reports) == 5
         assert [r.provider_name for r in reports] == [
             "VirusTotal",
             "Google Web Risk",
             "URLhaus",
             "PhishTank",
+            "OpenPhish",
         ]
-        assert all(r.status == ProviderStatus.UNCONFIGURED for r in reports)
+        by_name = {r.provider_name: r for r in reports}
+        assert by_name["VirusTotal"].status == ProviderStatus.UNCONFIGURED
+        assert by_name["Google Web Risk"].status == ProviderStatus.UNCONFIGURED
+        assert by_name["PhishTank"].status == ProviderStatus.UNCONFIGURED
+        assert by_name["URLhaus"].status == ProviderStatus.ERROR
+        assert by_name["OpenPhish"].status == ProviderStatus.ERROR
         assert aggregator.is_flagged(reports) is False
         assert aggregator.get_flagged_providers(reports) == []
 
@@ -494,19 +501,25 @@ class TestThreatIntelAggregator:
             INTEL_RETRY_BASE_DELAY_SECONDS=0.0,
         )
         aggregator = ThreatIntelAggregator(settings=test_settings, cache=ThreatIntelCache(default_ttl_hours=1))
+        aggregator.feed_store.install_snapshot(
+            "openphish",
+            "https://other-phish.example/\n",
+            source_url="https://openphish.com/feed.txt",
+        )
 
         async with httpx.AsyncClient(transport=transport) as mock_http_client:
             reports = await aggregator.inspect_url(
                 "https://target.com/check", client=mock_http_client
             )
 
-        assert len(reports) == 4
+        assert len(reports) == 5
         status_map = {r.provider_name: r.status for r in reports}
 
         assert status_map["VirusTotal"] == ProviderStatus.AVAILABLE_CLEAN
         assert status_map["Google Web Risk"] == ProviderStatus.AVAILABLE_CLEAN
         assert status_map["URLhaus"] == ProviderStatus.AVAILABLE_FLAGGED
         assert status_map["PhishTank"] == ProviderStatus.ERROR
+        assert status_map["OpenPhish"] == ProviderStatus.AVAILABLE_CLEAN
 
         assert aggregator.is_flagged(reports) is True
         assert aggregator.get_flagged_providers(reports) == ["URLhaus"]

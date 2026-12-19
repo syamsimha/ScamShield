@@ -33,18 +33,28 @@ def test_health_reports_genuine_component_status_without_assumptions(client: Tes
 
 
 def test_health_reports_genuine_provider_status_without_assumptions(client: TestClient):
-    """Providers must report UNCONFIGURED when keys are absent, never claim HEALTHY falsely."""
+    """Keyed providers report UNCONFIGURED without keys; unloaded community feeds report DEGRADED."""
     response = client.get("/api/v1/health")
     data = response.json()
     providers = data["providers"]
 
-    assert set(providers.keys()) == {"virustotal", "google_web_risk", "urlhaus", "phishtank"}
-    assert all(status == "UNCONFIGURED" for status in providers.values())
+    assert set(providers.keys()) == {"virustotal", "google_web_risk", "urlhaus", "phishtank", "openphish"}
+    assert providers["virustotal"] == "UNCONFIGURED"
+    assert providers["google_web_risk"] == "UNCONFIGURED"
+    assert providers["phishtank"] == "UNCONFIGURED"
+    # Keyless community feeds are present but DEGRADED until a snapshot is ingested
+    assert providers["urlhaus"] == "DEGRADED"
+    assert providers["openphish"] == "DEGRADED"
 
-    telemetry = data["provider_telemetry"]
-    assert len(telemetry) == 4
-    assert all(item["configured"] is False for item in telemetry)
-    assert all(item["operational_status"] == "UNCONFIGURED" for item in telemetry)
+    telemetry = {item["provider_slug"]: item for item in data["provider_telemetry"]}
+    assert len(telemetry) == 5
+    for slug in ("virustotal", "google_web_risk", "phishtank"):
+        assert telemetry[slug]["configured"] is False
+        assert telemetry[slug]["operational_status"] == "UNCONFIGURED"
+    for slug in ("urlhaus", "openphish"):
+        assert telemetry[slug]["configured"] is True
+        assert telemetry[slug]["auth_mode"] == "UNAUTHENTICATED"
+        assert telemetry[slug]["operational_status"] == "DEGRADED"
 
 
 def test_health_with_configured_keys_reports_not_verified_without_false_healthy():
@@ -70,14 +80,19 @@ def test_health_with_configured_keys_reports_not_verified_without_false_healthy(
         assert data["providers"]["google_web_risk"] == "CONFIGURED_NOT_VERIFIED"
         assert data["providers"]["urlhaus"] == "CONFIGURED_NOT_VERIFIED"
         assert data["providers"]["phishtank"] == "CONFIGURED_NOT_VERIFIED"
+        assert data["providers"]["openphish"] == "DEGRADED"
 
         telemetry_res = test_client.get("/api/v1/health/providers")
         assert telemetry_res.status_code == 200
         t_data = telemetry_res.json()
-        assert t_data["configured_count"] == 4
-        assert t_data["total_count"] == 4
-        assert all(item["operational_status"] == "READY" for item in t_data["providers"])
-        assert all(item["auth_mode"] == "AUTHENTICATED" for item in t_data["providers"])
+        assert t_data["configured_count"] == 5
+        assert t_data["total_count"] == 5
+        by_slug = {item["provider_slug"]: item for item in t_data["providers"]}
+        for slug in ("virustotal", "google_web_risk", "urlhaus", "phishtank"):
+            assert by_slug[slug]["operational_status"] == "READY"
+            assert by_slug[slug]["auth_mode"] == "AUTHENTICATED"
+        assert by_slug["openphish"]["auth_mode"] == "UNAUTHENTICATED"
+        assert by_slug["openphish"]["operational_status"] == "DEGRADED"
 
 
 def test_health_reports_phishtank_unauthenticated_and_rejects_placeholder_keys():
@@ -115,3 +130,19 @@ def test_health_reports_phishtank_unauthenticated_and_rejects_placeholder_keys()
         by_slug = {p["provider_slug"]: p for p in h["provider_telemetry"]}
         assert by_slug["phishtank"]["auth_mode"] == "UNCONFIGURED"
         assert by_slug["phishtank"]["configured"] is False
+
+
+def test_disabled_webrisk_reports_unconfigured_even_when_key_present():
+    """GOOGLE_WEB_RISK_ENABLED=false keeps Google Web Risk UNCONFIGURED without requiring key deletion."""
+    s = Settings(
+        ENVIRONMENT="test",
+        GOOGLE_WEB_RISK_API_KEY="AIzaSyDummyKey",
+        GOOGLE_WEB_RISK_ENABLED=False,
+    )
+    app = create_application(settings=s)
+    with TestClient(app) as tc:
+        h = tc.get("/api/v1/health").json()
+        assert h["providers"]["google_web_risk"] == "UNCONFIGURED"
+        by_slug = {p["provider_slug"]: p for p in h["provider_telemetry"]}
+        assert by_slug["google_web_risk"]["configured"] is False
+        assert by_slug["google_web_risk"]["auth_mode"] == "UNCONFIGURED"
