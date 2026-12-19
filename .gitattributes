@@ -1,0 +1,2 @@
+# Preserve LF line endings for SHA-256-verified ML model artifacts
+ml/models/artifacts/*.json text eol=lf
