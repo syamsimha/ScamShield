@@ -371,3 +371,29 @@ async def test_repository_r3_scam_reports_and_trending_sql_queries():
     )
     await repo.list_trending_scams(limit=10)
     assert len(executed) == 4
+
+
+def test_r3_telegram_webhook_fails_closed_when_secret_unconfigured():
+    scan_rate_limiter.reset()
+    app = create_application(
+        Settings(
+            ENVIRONMENT="test",
+            RATE_LIMIT_PER_MINUTE=100,
+            TELEGRAM_BOT_TOKEN="123456:fake_test_bot_token_do_not_expose",
+            TELEGRAM_WEBHOOK_SECRET=None,
+        )
+    )
+
+    with TestClient(app) as client:
+        resp_no_header = client.post(
+            "/api/v1/telegram/webhook",
+            json={"message": {"chat": {"id": 1001}, "text": "/start"}},
+        )
+        assert resp_no_header.status_code == 503
+
+        resp_with_header = client.post(
+            "/api/v1/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "anything"},
+            json={"message": {"chat": {"id": 1001}, "text": "/start"}},
+        )
+        assert resp_with_header.status_code == 503
