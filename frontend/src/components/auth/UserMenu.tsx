@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, LogOut, Shield, User } from 'lucide-react';
 import { Badge } from '../common';
 import { useAuth } from '../../context/AuthContext';
+import { useTranslation } from '../../i18n/I18nContext';
 
 export interface UserMenuProps {
   onNavigateAccount?: () => void;
@@ -10,6 +11,7 @@ export interface UserMenuProps {
 export const UserMenu: React.FC<UserMenuProps> = ({
   onNavigateAccount,
 }) => {
+  const { t } = useTranslation();
   const { user, signOut } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -94,7 +96,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({
             )}
             <div className="pt-1 flex items-center justify-between">
               <span className="text-[10px] uppercase tracking-wider text-content-muted">
-                Current Role
+                {t('userMenu.currentRole')}
               </span>
               <Badge variant={roleBadgeVariant} size="sm" dot>
                 {displayRole}
@@ -113,13 +115,13 @@ export const UserMenu: React.FC<UserMenuProps> = ({
               className="w-full flex items-center gap-2.5 px-4 py-2 text-xs text-content-secondary hover:text-content-primary hover:bg-surface-elevated transition-colors"
             >
               <User className="w-4 h-4 text-brand" />
-              <span>My Account</span>
+              <span>{t('userMenu.myAccount')}</span>
             </button>
 
             <div className="flex items-center justify-between px-4 py-2 text-xs text-content-muted">
               <span className="flex items-center gap-2.5">
                 <Shield className="w-4 h-4 text-content-muted" />
-                <span>Verified Role</span>
+                <span>{t('userMenu.verifiedRole')}</span>
               </span>
               <span className="font-mono text-[11px] text-content-primary">{displayRole}</span>
             </div>
@@ -134,7 +136,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({
               className="w-full flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-status-danger hover:bg-status-danger/10 transition-colors disabled:opacity-50"
             >
               <LogOut className="w-4 h-4" />
-              <span>{isSigningOut ? 'Signing Out...' : 'Sign Out'}</span>
+              <span>{isSigningOut ? t('userMenu.signingOut') : t('userMenu.signOut')}</span>
             </button>
           </div>
         </div>

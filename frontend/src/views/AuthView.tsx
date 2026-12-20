@@ -11,9 +11,10 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/common';
+import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, LanguageSwitcher } from '../components/common';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../i18n/I18nContext';
 import { AuthScreen, PasswordValidation } from '../types/auth';
 
 const evaluatePasswordStrength = (password: string): PasswordValidation => {
@@ -52,6 +53,7 @@ const isValidEmail = (email: string): boolean => {
 };
 
 export const AuthView: React.FC = () => {
+  const { t } = useTranslation();
   const { isPasswordRecovery, clearPasswordRecovery, authError, clearAuthError, refreshProfile } =
     useAuth();
 
@@ -119,6 +121,7 @@ export const AuthView: React.FC = () => {
         provider,
         options: {
           redirectTo: window.location.origin,
+          ...(provider === 'facebook' ? { scopes: 'email,public_profile' } : {}),
         },
       });
       if (error) {
@@ -333,18 +336,21 @@ export const AuthView: React.FC = () => {
   const strength = evaluatePasswordStrength(password);
 
   return (
-    <div className="min-h-screen bg-surface-base text-content-primary flex flex-col justify-center items-center p-4 sm:p-6">
-      <div className="w-full max-w-md space-y-6">
+    <div className="min-h-screen bg-surface-base text-content-primary flex flex-col justify-center items-center p-3 sm:p-6 overflow-x-hidden">
+      <div className="w-full max-w-md space-y-5">
+        <div className="flex justify-end">
+          <LanguageSwitcher />
+        </div>
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center space-y-2">
           <div className="w-12 h-12 rounded-xl bg-brand/15 border border-brand/30 flex items-center justify-center shadow-glow-blue">
             <ShieldCheck className="w-7 h-7 text-brand" />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-content-primary">
-            ScamShield AI
+            {t('app.name')}
           </h1>
           <p className="text-xs text-content-muted max-w-sm">
-            Real-time Phishing, Scam Message &amp; Threat Intelligence Platform
+            {t('auth.subtitle')}
           </p>
         </div>
 
@@ -367,16 +373,16 @@ export const AuthView: React.FC = () => {
         <Card variant="default" className="border-border-default shadow-elevated">
           <CardHeader>
             <CardTitle className="text-lg">
-              {screen === 'login' && 'Sign in to ScamShield AI'}
-              {screen === 'register' && 'Create your account'}
-              {screen === 'forgot-password' && 'Reset your password'}
-              {screen === 'reset-password' && 'Set a new password'}
+              {screen === 'login' && t('auth.signInTitle')}
+              {screen === 'register' && t('auth.createAccountTitle')}
+              {screen === 'forgot-password' && t('auth.forgotPasswordTitle')}
+              {screen === 'reset-password' && t('auth.resetPasswordTitle')}
             </CardTitle>
             <CardDescription>
-              {screen === 'login' && 'Authenticate with your email or connected social provider.'}
-              {screen === 'register' && 'Public registration creates a standard USER security analyst account.'}
-              {screen === 'forgot-password' && 'Enter your registered email to receive a secure recovery link.'}
-              {screen === 'reset-password' && 'Choose a strong password for your ScamShield AI account.'}
+              {screen === 'login' && t('auth.signInDesc')}
+              {screen === 'register' && t('auth.createAccountDesc')}
+              {screen === 'forgot-password' && t('auth.forgotPasswordDesc')}
+              {screen === 'reset-password' && t('auth.resetPasswordDesc')}
             </CardDescription>
           </CardHeader>
 
@@ -464,7 +470,7 @@ export const AuthView: React.FC = () => {
                   isLoading={isSubmitting}
                   disabled={!isSupabaseConfigured || oauthLoading !== null}
                 >
-                  Sign In
+                  {t('auth.signInBtn')}
                 </Button>
               </form>
             )}
@@ -767,7 +773,7 @@ export const AuthView: React.FC = () => {
                         d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.73-2.89c-1.08.72-2.45 1.16-4.2 1.16-3.37 0-6.23-1.91-7.09-4.48L1.25 17.36C3.25 21.31 7.31 24 12 24z"
                       />
                     </svg>
-                    Continue with Google
+                    {t('auth.continueWithGoogle')}
                   </Button>
 
                   <Button
@@ -778,10 +784,10 @@ export const AuthView: React.FC = () => {
                     disabled={!isSupabaseConfigured || isSubmitting || oauthLoading !== null}
                     className="w-full justify-center"
                   >
-                    <svg className="w-4 h-4 mr-2" viewBox="0 0 24 24" fill="#1877F2" aria-hidden="true">
+                    <svg className="w-4 h-4 mr-2 shrink-0" viewBox="0 0 24 24" fill="#1877F2" aria-hidden="true">
                       <path d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073c0 6.026 4.388 11.02 10.125 11.927v-8.437H7.078v-3.49h3.047V9.41c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.236 2.686.236v2.97h-1.514c-1.491 0-1.956.93-1.956 1.886v2.268h3.328l-.532 3.49h-2.796V24C19.612 23.093 24 18.1 24 12.073z" />
                     </svg>
-                    Facebook
+                    {t('auth.continueWithFacebook')}
                   </Button>
                 </div>
 

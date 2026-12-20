@@ -19,8 +19,10 @@ import {
 } from '../components/analytics';
 import { Button, Badge, Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/common';
 import { validateAnalyticsPayload } from './analyticsValidation';
+import { useTranslation } from '../i18n/I18nContext';
 
 export const AnalyticsView: React.FC = () => {
+  const { t } = useTranslation();
   const [rawData, setRawData] = useState<unknown | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<ScanServiceError | null>(null);
@@ -66,10 +68,10 @@ export const AnalyticsView: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border-subtle pb-4">
         <div>
           <h1 className="text-xl font-bold text-content-primary tracking-tight">
-            Security Analytics & Telemetry
+            {t('analytics.title')}
           </h1>
           <p className="text-xs text-content-muted mt-1">
-            Aggregated threat intelligence metrics, verdict distributions, and regional fraud indicators.
+            {t('analytics.subtitle')}
           </p>
         </div>
 

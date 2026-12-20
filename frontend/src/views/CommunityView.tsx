@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/common';
+import { useTranslation } from '../i18n/I18nContext';
 import {
   fetchAwarenessQuiz,
   fetchCommunityReports,
@@ -46,6 +47,7 @@ const CATEGORY_OPTIONS: Array<{ value: ScamReportCategory; label: string }> = [
 ];
 
 export const CommunityView: React.FC = () => {
+  const { t } = useTranslation();
   const [subTab, setSubTab] = useState<CommunitySubTab>('trending');
 
   const [trending, setTrending] = useState<TrendingFeedResponse | null>(null);
@@ -204,10 +206,10 @@ export const CommunityView: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-content-primary tracking-tight">
-            Community Reporting &amp; Scam Awareness
+            {t('community.title')}
           </h1>
           <p className="text-xs text-content-muted mt-1">
-            Grouped scam reports, hourly trending intelligence feed, 5-question awareness quizzes, and Telegram Bot checks.
+            {t('community.subtitle')}
           </p>
         </div>
 
@@ -218,7 +220,7 @@ export const CommunityView: React.FC = () => {
           isLoading={isLoading}
           leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
         >
-          Reload All
+          {t('community.reloadAll')}
         </Button>
       </div>
 
@@ -236,7 +238,7 @@ export const CommunityView: React.FC = () => {
           onClick={() => setSubTab('trending')}
           leftIcon={<Flame className="w-3.5 h-3.5" />}
         >
-          Trending Feed ({trending?.total_count ?? 0})
+          {t('community.trendingTab')} ({trending?.total_count ?? 0})
         </Button>
         <Button
           variant={subTab === 'reports' ? 'primary' : 'outline'}
@@ -244,7 +246,7 @@ export const CommunityView: React.FC = () => {
           onClick={() => setSubTab('reports')}
           leftIcon={<ShieldAlert className="w-3.5 h-3.5" />}
         >
-          Report &amp; Groups ({reportsOverview?.total_groups ?? 0})
+          {t('community.reportsTab')} ({reportsOverview?.total_groups ?? 0})
         </Button>
         <Button
           variant={subTab === 'quiz' ? 'primary' : 'outline'}
@@ -252,7 +254,7 @@ export const CommunityView: React.FC = () => {
           onClick={() => setSubTab('quiz')}
           leftIcon={<Award className="w-3.5 h-3.5" />}
         >
-          Awareness Quiz (5 Qs)
+          {t('community.quizTab')}
         </Button>
       </div>
 

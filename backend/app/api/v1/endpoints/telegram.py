@@ -68,13 +68,18 @@ async def telegram_webhook(
 ) -> Dict[str, Any]:
     """Process a Telegram Bot API webhook update and deliver the inspection reply if configured."""
     expected_secret = (settings.TELEGRAM_WEBHOOK_SECRET or "").strip()
-    if expected_secret:
-        provided = (x_telegram_bot_api_secret_token or "").strip()
-        if not provided or not hmac.compare_digest(provided, expected_secret):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Invalid Telegram webhook secret token.",
-            )
+    if not expected_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Telegram webhook secret is not configured; webhook endpoint is disabled.",
+        )
+
+    provided = (x_telegram_bot_api_secret_token or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected_secret):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid Telegram webhook secret token.",
+        )
 
     bot = _build_bot_service(request, settings)
     handled = await bot.handle_update(update)

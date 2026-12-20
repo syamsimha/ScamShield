@@ -20,10 +20,12 @@ import {
   CardTitle,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../i18n/I18nContext';
 import { updateOwnProfile } from '../api/scanService';
 import { supabase } from '../lib/supabase';
 
 export const MyAccountView: React.FC = () => {
+  const { t } = useTranslation();
   const { user, refreshProfile, signOut } = useAuth();
 
   // Profile Information state
@@ -116,9 +118,9 @@ export const MyAccountView: React.FC = () => {
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="text-xl font-bold text-content-primary tracking-tight">My Account</h1>
+        <h1 className="text-xl font-bold text-content-primary tracking-tight">{t('account.title')}</h1>
         <p className="text-xs text-content-muted mt-1">
-          Manage your profile information, password security, and active session.
+          {t('account.subtitle')}
         </p>
       </div>
 
@@ -131,7 +133,7 @@ export const MyAccountView: React.FC = () => {
                 {(user?.full_name || user?.email || 'U').charAt(0).toUpperCase()}
               </div>
               <div>
-                <CardTitle>Profile Information</CardTitle>
+                <CardTitle>{t('account.profileTitle')}</CardTitle>
                 <CardDescription>
                   Verified identity and server-enforced access tier.
                 </CardDescription>
@@ -208,7 +210,7 @@ export const MyAccountView: React.FC = () => {
 
             <div className="flex justify-end">
               <Button type="submit" variant="primary" size="sm" isLoading={isSavingProfile}>
-                Save Profile Information
+                {t('account.saveProfile')}
               </Button>
             </div>
           </form>
@@ -218,7 +220,7 @@ export const MyAccountView: React.FC = () => {
       {/* SECTION 2: ACCOUNT SECURITY */}
       <Card variant="default">
         <CardHeader>
-          <CardTitle>Account Security</CardTitle>
+          <CardTitle>{t('account.securityTitle')}</CardTitle>
           <CardDescription>
             Update your password via Supabase Auth, inspect active session details, or sign out.
           </CardDescription>
@@ -284,7 +286,7 @@ export const MyAccountView: React.FC = () => {
 
             <div className="flex justify-end">
               <Button type="submit" variant="primary" size="sm" isLoading={isUpdatingPassword}>
-                Change Password
+                {t('account.changePassword')}
               </Button>
             </div>
           </form>
@@ -304,7 +306,7 @@ export const MyAccountView: React.FC = () => {
               onClick={signOut}
               leftIcon={<LogOut className="w-4 h-4" />}
             >
-              Sign Out
+              {t('userMenu.signOut')}
             </Button>
           </div>
         </CardContent>

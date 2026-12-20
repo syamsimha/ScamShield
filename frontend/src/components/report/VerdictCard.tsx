@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { IntelVerdict, Verdict } from '../../types/scan';
 import { Badge } from '../common';
+import { useTranslation } from '../../i18n/I18nContext';
 
 export interface VerdictCardProps {
   verdict: Verdict;
@@ -89,12 +90,15 @@ export const VerdictCard: React.FC<VerdictCardProps> = ({
   threatIntelVerdict,
   className = '',
 }) => {
+  const { t } = useTranslation();
   const config = VERDICT_CONFIGS[verdict] || VERDICT_CONFIGS.UNVERIFIED;
   const IconComponent = config.icon;
+  const localizedLabel = t(`verdict.${verdict}`);
+  const localizedHeadline = t(`verdict.${verdict}_headline`);
 
   return (
     <div
-      className={`rounded-xl border p-5 md:p-6 transition-colors duration-150 ${config.bannerBorder} ${config.bannerBg} ${className}`}
+      className={`rounded-xl border p-4 sm:p-5 md:p-6 transition-colors duration-150 ${config.bannerBorder} ${config.bannerBg} ${className}`}
     >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="flex items-start gap-3.5">
@@ -102,13 +106,13 @@ export const VerdictCard: React.FC<VerdictCardProps> = ({
             <IconComponent className="w-6 h-6" />
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-mono font-medium text-content-muted uppercase tracking-wider">
                 Authoritative Verdict:
               </span>
               <Badge variant={config.badgeVariant} dot>
-                {config.label}
+                {localizedLabel}
               </Badge>
               <Badge variant="neutral" size="sm">
                 Confidence: {confidence}
@@ -119,7 +123,7 @@ export const VerdictCard: React.FC<VerdictCardProps> = ({
             </div>
 
             <h3 className={`text-base font-bold tracking-tight ${config.textColor}`}>
-              {config.headline}
+              {localizedHeadline}
             </h3>
 
             <p className="text-xs text-content-secondary leading-relaxed max-w-3xl">

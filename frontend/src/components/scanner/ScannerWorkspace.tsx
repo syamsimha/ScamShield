@@ -10,6 +10,7 @@ import { URLScannerForm } from './URLScannerForm';
 import { MessageScannerForm } from './MessageScannerForm';
 import { ForensicReport } from '../report';
 import { scanUrl, scanMessage, getApiBaseUrl } from '../../api/scanService';
+import { useTranslation } from '../../i18n/I18nContext';
 import {
   URLScanResponse,
   MessageScanResponse,
@@ -19,6 +20,7 @@ import {
 export type ScannerMode = 'url' | 'message';
 
 export const ScannerWorkspace: React.FC = () => {
+  const { t } = useTranslation();
   const [mode, setMode] = useState<ScannerMode>('url');
   const [isLoading, setIsLoading] = useState(false);
   const [scanError, setScanError] = useState<ScanServiceError | null>(null);
@@ -92,10 +94,10 @@ export const ScannerWorkspace: React.FC = () => {
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-border-subtle pb-4">
         <div>
           <h1 className="text-xl font-bold text-content-primary tracking-tight">
-            Threat Scanner Workspace
+            {t('scanner.title')}
           </h1>
           <p className="text-xs text-content-muted mt-1">
-            Choose an inspection channel to evaluate suspicious digital targets.
+            {t('scanner.subtitle')}
           </p>
         </div>
 
@@ -103,7 +105,7 @@ export const ScannerWorkspace: React.FC = () => {
         <div
           role="tablist"
           aria-label="Scanner Modes"
-          className="inline-flex p-1 rounded-lg bg-surface-elevated border border-border-subtle self-start sm:self-auto"
+          className="inline-flex flex-wrap p-1 rounded-lg bg-surface-elevated border border-border-subtle self-start sm:self-auto"
         >
           <button
             type="button"
@@ -126,7 +128,7 @@ export const ScannerWorkspace: React.FC = () => {
             `}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>URL Inspection</span>
+            <span>{t('scanner.urlTab')}</span>
           </button>
 
           <button
@@ -150,7 +152,7 @@ export const ScannerWorkspace: React.FC = () => {
             `}
           >
             <MessageSquare className="w-3.5 h-3.5" />
-            <span>Message Inspection</span>
+            <span>{t('scanner.messageTab')}</span>
           </button>
         </div>
       </div>

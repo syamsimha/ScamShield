@@ -2,9 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { ThemeProvider } from './context/ThemeProvider';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { I18nProvider } from './i18n/I18nContext';
 import { AppLayout } from './components/layout/AppLayout';
 import { NavSection } from './components/layout/types';
 import { ErrorBoundary } from './components/common';
+import {
+  OnboardingModal,
+  ONBOARDING_STORAGE_KEY,
+} from './components/onboarding/OnboardingModal';
 import {
   OverviewView,
   ScannerView,
@@ -19,6 +24,28 @@ import {
 export const ScamShieldApp: React.FC = () => {
   const { user, isLoading, isAuthenticated, isPasswordRecovery } = useAuth();
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isAuthenticated || isPasswordRecovery) return;
+    try {
+      const done = window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+      if (done !== 'true') {
+        setShowOnboarding(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [isAuthenticated, isPasswordRecovery]);
+
+  const handleCloseOnboarding = () => {
+    setShowOnboarding(false);
+    try {
+      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const role = (user?.role || 'USER').toUpperCase();
   const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'OWNER';
@@ -79,27 +106,33 @@ export const ScamShieldApp: React.FC = () => {
   };
 
   return (
-    <AppLayout
-      activeSection={activeSection}
-      onSelectSection={handleSelectSection}
-    >
-      <ErrorBoundary
-        key={activeSection}
-        componentName={`${activeSection.charAt(0).toUpperCase() + activeSection.slice(1)} Module`}
-        onNavigateHome={() => handleSelectSection('overview')}
+    <>
+      <AppLayout
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        onOpenOnboarding={() => setShowOnboarding(true)}
       >
-        {renderActiveSection()}
-      </ErrorBoundary>
-    </AppLayout>
+        <ErrorBoundary
+          key={activeSection}
+          componentName={`${activeSection.charAt(0).toUpperCase() + activeSection.slice(1)} Module`}
+          onNavigateHome={() => handleSelectSection('overview')}
+        >
+          {renderActiveSection()}
+        </ErrorBoundary>
+      </AppLayout>
+      <OnboardingModal isOpen={showOnboarding} onClose={handleCloseOnboarding} />
+    </>
   );
 };
 
 export const App: React.FC = () => {
   return (
     <ThemeProvider defaultTheme="dark">
-      <AuthProvider>
-        <ScamShieldApp />
-      </AuthProvider>
+      <I18nProvider>
+        <AuthProvider>
+          <ScamShieldApp />
+        </AuthProvider>
+      </I18nProvider>
     </ThemeProvider>
   );
 };
