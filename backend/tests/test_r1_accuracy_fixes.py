@@ -379,4 +379,3 @@ class TestFix3ProviderReliabilityAndCaching:
         by_name = {r.provider_name: r for r in reports}
         assert by_name["URLhaus"].status == ProviderStatus.AVAILABLE_CLEAN
         assert by_name["VirusTotal"].status == ProviderStatus.TIMEOUT
-

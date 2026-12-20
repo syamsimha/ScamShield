@@ -72,7 +72,7 @@ async def check_health(request: Request, settings: Settings = Depends(get_settin
     except Exception:
         ml_loaded = False
 
-    # 3. External Threat Intelligence Provider Telemetry (4 active Phase B.4 feeds)
+    # 3. Threat intelligence telemetry, including optional credentialed providers and local feeds.
     telemetry = _resolve_provider_telemetry(request, settings)
     providers: Dict[str, str] = {
         item.provider_slug: _summarize_provider_status(
@@ -109,7 +109,7 @@ async def check_provider_health(
     request: Request,
     settings: Settings = Depends(get_settings),
 ) -> ThreatIntelHealthResponse:
-    """Return non-secret runtime health telemetry for the four active threat intelligence feeds."""
+    """Return non-secret runtime health telemetry for active threat intelligence providers."""
     telemetry = _resolve_provider_telemetry(request, settings)
     configured_count = sum(1 for item in telemetry if item.configured)
     return ThreatIntelHealthResponse(

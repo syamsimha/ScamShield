@@ -42,6 +42,7 @@ def test_health_reports_genuine_provider_status_without_assumptions(client: Test
     assert providers["virustotal"] == "UNCONFIGURED"
     assert providers["google_web_risk"] == "UNCONFIGURED"
     assert providers["phishtank"] == "UNCONFIGURED"
+    # Keyless community feeds are present but DEGRADED until a snapshot is ingested
     assert providers["urlhaus"] == "DEGRADED"
     assert providers["openphish"] == "DEGRADED"
 
@@ -132,7 +133,7 @@ def test_health_reports_phishtank_unauthenticated_and_rejects_placeholder_keys()
 
 
 def test_disabled_webrisk_reports_unconfigured_even_when_key_present():
-    """GOOGLE_WEB_RISK_ENABLED=false keeps Google Web Risk UNCONFIGURED without deleting keys."""
+    """GOOGLE_WEB_RISK_ENABLED=false keeps Google Web Risk UNCONFIGURED without requiring key deletion."""
     s = Settings(
         ENVIRONMENT="test",
         GOOGLE_WEB_RISK_API_KEY="AIzaSyDummyKey",

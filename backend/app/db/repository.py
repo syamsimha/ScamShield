@@ -1106,5 +1106,3 @@ class ScanRepository:
             }
             for row in rows
         ]
-
-

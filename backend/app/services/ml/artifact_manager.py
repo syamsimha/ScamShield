@@ -319,5 +319,3 @@ class MLArtifactLoader:
             metadata=metadata,
             error_message=None,
         )
-
-

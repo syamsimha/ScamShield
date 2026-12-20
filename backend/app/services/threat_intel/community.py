@@ -46,7 +46,7 @@ class LocalCommunityFeedProvider(BaseThreatIntelProvider):
     async def query_feed(
         self, canonical_url: str, client: httpx.AsyncClient
     ) -> ProviderQueryResult:
-        del client
+        del client  # Lookups stay local. Refresh is scheduled outside the scan timeout.
         found = self.store.lookup(self.feed_id, canonical_url)
         evidence = {
             "feed_id": self.feed_id,

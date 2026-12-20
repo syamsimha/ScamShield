@@ -227,4 +227,3 @@ class AuditLogEntry(BaseModel):
 class AuditLogsResponse(BaseModel):
     total_count: int = Field(ge=0)
     items: List[AuditLogEntry] = Field(default_factory=list)
-

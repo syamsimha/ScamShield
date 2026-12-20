@@ -1,6 +1,6 @@
 """External threat intelligence adapters.
 
-VirusTotal v3, URLhaus, OpenPhish community feed, PhishTank, and optional Google Web Risk.
+VirusTotal, Google Web Risk, URLhaus, PhishTank, and the OpenPhish local community feed.
 """
 
 from app.services.threat_intel.base import BaseThreatIntelProvider, ProviderQueryResult

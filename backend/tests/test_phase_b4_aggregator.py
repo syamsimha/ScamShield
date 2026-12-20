@@ -135,7 +135,7 @@ class TestPhaseB4CacheAndDBOutage:
             source_url="https://openphish.com/feed.txt",
         )
 
-        # 1. Cold start -> hits 4 upstream APIs + local OpenPhish snapshot; populates L1/L2 for APIs
+        # 1. Cold start -> hits 4 upstream APIs + local OpenPhish snapshot; populates L1 & L2 for API providers
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(_clean_4_provider_handler(calls))
         ) as client:
@@ -546,6 +546,7 @@ class TestCommunityFeedIngestionAndQuorum:
         assert snap.entry_count == 2
         assert store.lookup(FEED_URLHAUS, "http://malware-drop.example/payload.exe").state == "MATCH"
 
+        # Stale snapshot still flags positive hits, never clears URLs
         stale_ts = datetime.now(timezone.utc) - timedelta(hours=72)
         store.install_snapshot(
             FEED_OPENPHISH,

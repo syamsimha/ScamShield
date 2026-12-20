@@ -426,7 +426,8 @@ class TestThreatIntelAggregator:
 
     @pytest.mark.asyncio
     async def test_all_unconfigured_providers(self):
-        # Keyed APIs stay UNCONFIGURED; unloaded community feeds fail closed as ERROR.
+        # Settings with no API keys configured: keyed APIs stay UNCONFIGURED,
+        # keyless community feeds report ERROR (FEED_NOT_LOADED) rather than fake CLEAN.
         test_settings = Settings(
             VIRUSTOTAL_API_KEY=None,
             GOOGLE_WEB_RISK_API_KEY=None,

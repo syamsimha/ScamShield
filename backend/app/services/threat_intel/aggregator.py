@@ -1,17 +1,18 @@
 """Phase B.4 Multi-Source Threat Intelligence Aggregator for ScamShield AI.
 
 Architecture & Security Mandates:
-- Queries the four supported providers concurrently via asyncio.gather:
-  1. VirusTotal API v3 (passive GET /urls/{id})
-  2. Google Web Risk Lookup API v1 (uris:search)
-  3. abuse.ch URLhaus API v1
-  4. PhishTank CheckURL API
-  (Deprecated Google Safe Browsing v4 is excluded from active scans.)
-- Enforces tiered caching: L1 (in-memory TTL cache) -> L2 (Supabase PostgreSQL threat_intel_cache) -> Provider API.
+- Queries operational providers concurrently via asyncio.gather:
+  1. VirusTotal API v3 when a key is configured (preserved; never invented)
+  2. Google Web Risk Lookup API v1 when a key is configured (optional, not an R1 dependency)
+  3. URLhaus: authenticated API when a key is configured, otherwise the public text feed
+  4. PhishTank CheckURL when configured (optional, not an R1 dependency)
+  5. OpenPhish public community feed (local snapshot)
+- Google Web Risk and PhishTank credentials are not required for R1. When absent they
+  report UNCONFIGURED and are excluded from the CLEAN quorum. They are never treated as SAFE.
+- Local community-feed lookups are not cached in L1/L2 so a scheduled refresh takes effect
+  on the next scan. API lookups keep L1 then L2 then upstream.
 - Never caches TIMEOUT, ERROR, UNCONFIGURED, PROVIDER_UNAVAILABLE, INVALID_CREDENTIALS, or cooldown responses.
-- Gracefully degrades if L2 PostgreSQL cache is unavailable without failing scans.
-- Exposes non-secret provider health, latency, cooldown, and cache hit/miss telemetry.
-- Implements strict 5-state IntelVerdict aggregation (MALICIOUS, SUSPICIOUS, CLEAN, UNKNOWN, PROVIDER_UNAVAILABLE).
+- A community feed that has not been ingested returns PROVIDER_UNAVAILABLE, never CLEAN.
 """
 
 import asyncio
@@ -47,6 +48,14 @@ from app.services.threat_intel.virustotal import VirusTotalClient
 from app.services.threat_intel.webrisk import GoogleWebRiskClient
 
 logger = logging.getLogger(__name__)
+
+
+def _initial_operational_status(provider: BaseThreatIntelProvider) -> str:
+    if not provider.is_configured:
+        return "UNCONFIGURED"
+    if isinstance(provider, LocalCommunityFeedProvider) and not provider.feed_ready:
+        return "DEGRADED"
+    return "READY"
 
 
 def _effective_source_verdict(report: ProviderReport) -> IntelVerdict:
@@ -324,7 +333,8 @@ class ThreatIntelAggregator:
             self._record_upstream_outcome(provider, report, count_cache_miss=False)
             return report
 
-        # Community snapshots are already in-memory; read fresh state on every scan
+        # Community snapshots are the cache. Skip L1/L2 so a refresh is visible on the next scan
+        # and a missing snapshot cannot be stored as a clean API result.
         if isinstance(provider, LocalCommunityFeedProvider):
             try:
                 raw_report = await provider.check_url(canonical_url, client=client)
@@ -558,9 +568,13 @@ class ThreatIntelAggregator:
         - Any MALICIOUS report overrides clean reports -> MALICIOUS.
         - Else any SUSPICIOUS report -> SUSPICIOUS.
         - Else any UNKNOWN report -> UNKNOWN (never treated as CLEAN).
-        - Else if zero CLEAN reports -> PROVIDER_UNAVAILABLE.
-        - Else CLEAN only when at least 2 providers participated AND every provider returned CLEAN.
-          (One clean provider alone or mixed CLEAN + PROVIDER_UNAVAILABLE resolves to UNKNOWN.)
+        - UNCONFIGURED providers are omitted from the CLEAN quorum. They are not CLEAN,
+          and missing Google Web Risk or PhishTank credentials do not by themselves block R1.
+        - ERROR and TIMEOUT stay in the quorum, so a failed provider cannot be ignored.
+        - CLEAN only when at least 2 participating providers returned CLEAN and none of
+          those participating providers returned anything else.
+        - One CLEAN provider, or CLEAN mixed with ERROR/TIMEOUT, resolves to UNKNOWN.
+        - No participating providers -> PROVIDER_UNAVAILABLE.
         """
         if not reports:
             return IntelVerdict.PROVIDER_UNAVAILABLE

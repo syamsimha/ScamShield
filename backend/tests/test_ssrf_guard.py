@@ -481,5 +481,3 @@ class TestSSRFBypassHardening:
         assert first.status_code == 200
         assert second.status_code == 429
         assert second.json()["error_code"] == "RATE_LIMITED"
-
-

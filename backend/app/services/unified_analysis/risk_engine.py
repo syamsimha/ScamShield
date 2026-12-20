@@ -169,40 +169,45 @@ class RiskEngine:
             threat_intel_verdict = ThreatIntelAggregator.aggregate_verdict(bundle.provider_reports)
 
         provider_statuses = [
-            status for key, status in bundle.evidence_status.items() if key.startswith("intel:")
+            status
+            for key, status in bundle.evidence_status.items()
+            if key.startswith("intel:") and status != ProviderStatus.UNCONFIGURED.value
         ]
         active_provider_statuses = [status for status in provider_statuses if status != "UNCONFIGURED"]
         complete_url_evidence = (
             bundle.lexical_feature_count == 32
             and bundle.evidence_status.get("url_ml") == "INFERRED"
             and threat_intel_verdict == IntelVerdict.CLEAN
-            and bool(active_provider_statuses)
+            and len(active_provider_statuses) >= 2
             and all(status in {"AVAILABLE_CLEAN", "AVAILABLE_FLAGGED"} for status in active_provider_statuses)
         )
         if target_type == TargetType.MESSAGE:
             if not bundle.has_extracted_urls:
                 complete_evidence = bundle.has_complete_local_analysis
             else:
-                active_reports = [
-                    r for r in bundle.provider_reports if r.status != ProviderStatus.UNCONFIGURED
+                operational_reports = [
+                    report
+                    for report in bundle.provider_reports
+                    if report.status != ProviderStatus.UNCONFIGURED
                 ]
-                inspected_intel_complete = (
-                    not bundle.provider_reports
-                    or (
-                        bool(active_reports)
-                        and threat_intel_verdict == IntelVerdict.CLEAN
+                if not bundle.provider_reports:
+                    inspected_intel_complete = True
+                else:
+                    inspected_intel_complete = (
+                        threat_intel_verdict == IntelVerdict.CLEAN
+                        and len(operational_reports) >= 2
                         and all(
-                            r.status in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
-                            for r in active_reports
+                            report.status
+                            in {ProviderStatus.AVAILABLE_CLEAN, ProviderStatus.AVAILABLE_FLAGGED}
+                            for report in operational_reports
                         )
                     )
-                )
                 complete_evidence = (
                     bundle.has_complete_local_analysis
                     and not bundle.has_url_pipeline_failures
                     and bundle.url_lexical_complete
                     and bundle.url_ml_complete
-                    and (bool(bundle.provider_reports) or bundle.ssrf_blocked)
+                    and (bool(operational_reports) or bundle.ssrf_blocked)
                     and inspected_intel_complete
                 )
         else:
@@ -227,7 +232,11 @@ class RiskEngine:
         else:
             verdict = Verdict.NO_KNOWN_THREAT
 
-        failures = any(status in cls.FAILURE_STATUSES for status in bundle.evidence_status.values())
+        failures = any(
+            status in cls.FAILURE_STATUSES
+            for key, status in bundle.evidence_status.items()
+            if not (key.startswith("intel:") and status == ProviderStatus.UNCONFIGURED.value)
+        )
         if bundle.has_url_pipeline_failures:
             failures = True
         if threat_intel_verdict in {IntelVerdict.UNKNOWN, IntelVerdict.PROVIDER_UNAVAILABLE}:

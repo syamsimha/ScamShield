@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     PHISHTANK_ALLOW_UNAUTHENTICATED: bool = Field(default=False)
     PHISHTANK_USER_AGENT: str = Field(default="phishtank/scamshield-ai")
 
-    # Public community feeds & scheduled local ingestion
+    # Public community feeds & scheduled local ingestion (not a substitute for optional API keys)
     OPENPHISH_ENABLED: bool = Field(default=True)
     URLHAUS_FEED_URL: str = Field(default="https://urlhaus.abuse.ch/downloads/text_online/")
     URLHAUS_RECENT_API_URL: str = Field(default="https://urlhaus-api.abuse.ch/v1/urls/recent/limit/1000/")
@@ -95,7 +95,6 @@ class Settings(BaseSettings):
     TELEGRAM_API_BASE_URL: str = Field(default="https://api.telegram.org")
     TELEGRAM_POLL_TIMEOUT_SECONDS: int = Field(default=25, ge=1, le=60)
     TELEGRAM_AUTO_POLL: bool = Field(default=True)
-
     # Scanner Timeouts, Resilience & Limits
     INTEL_CONNECT_TIMEOUT_SECONDS: float = Field(default=1.5, gt=0.0, le=10.0)
     INTEL_TIMEOUT_SECONDS: float = Field(default=2.5, gt=0.0, le=10.0)

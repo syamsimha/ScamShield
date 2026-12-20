@@ -345,5 +345,3 @@ class AdminUsersListResponse(BaseModel):
 
     total_count: int
     items: list[AdminUserRecord] = Field(default_factory=list)
-
-
