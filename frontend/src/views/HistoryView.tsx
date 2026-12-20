@@ -17,10 +17,12 @@ import {
   SortOrder,
 } from '../components/history';
 import { Button, Badge, Card, CardContent } from '../components/common';
+import { useTranslation } from '../i18n/I18nContext';
 
 const PAGE_SIZE = 20;
 
 export const HistoryView: React.FC = () => {
+  const { t } = useTranslation();
   const [data, setData] = useState<HistoryResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<ScanServiceError | null>(null);
@@ -112,10 +114,10 @@ export const HistoryView: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border-subtle pb-4">
         <div>
           <h1 className="text-xl font-bold text-content-primary tracking-tight">
-            Investigation History & Audit Trail
+            {t('history.title')}
           </h1>
           <p className="text-xs text-content-muted mt-1">
-            Chronological audit log of all completed URL and message threat assessments.
+            {t('history.subtitle')}
           </p>
         </div>
 

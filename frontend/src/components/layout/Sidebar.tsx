@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { NavSection, NAVIGATION_ITEMS } from './types';
 import { useAuth } from '../../context/AuthContext';
+import { useTranslation } from '../../i18n/I18nContext';
 
 export interface SidebarProps {
   activeSection: NavSection;
@@ -27,6 +28,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   gatewayStatus = 'checking',
 }) => {
+  const { t } = useTranslation();
   const { user } = useAuth();
   const role = (user?.role || 'USER').toUpperCase();
   const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'OWNER';
@@ -68,10 +70,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {(!isCollapsed || isMobileOpen) && (
                 <div className="flex flex-col min-w-0 transition-opacity duration-200">
                   <span className="text-sm font-semibold tracking-tight text-content-primary truncate">
-                    ScamShield AI
+                    {t('app.name')}
                   </span>
                   <span className="text-[10px] font-mono text-content-muted uppercase tracking-wider">
-                    Defensive Cyber v1.0
+                    {t('app.tagline')}
                   </span>
                 </div>
               )}
@@ -92,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <nav className="p-3 space-y-1" aria-label="Primary sections">
             {(!isCollapsed || isMobileOpen) && (
               <p className="px-3 pt-3 pb-1.5 text-[10px] font-mono font-medium text-content-muted uppercase tracking-wider">
-                Operational Modules
+                {t('sidebar.operationalModules')}
               </p>
             )}
 
@@ -132,10 +134,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {(!isCollapsed || isMobileOpen) && (
                         <div className="flex-1 min-w-0">
                           <p className="truncate leading-tight font-medium">
-                            {item.label}
+                            {t(`nav.${item.id}`)}
                           </p>
                           <p className="text-[11px] text-content-muted truncate leading-tight mt-0.5">
-                            {item.description}
+                            {t(`nav.${item.id}Desc`)}
                           </p>
                         </div>
                       )}

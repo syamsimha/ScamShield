@@ -1,7 +1,13 @@
-import React from 'react';
-import { RefreshCw, Globe, MessageSquare } from 'lucide-react';
-import { URLScanResponse, MessageScanResponse } from '../../types/scan';
+import React, { useEffect, useState } from 'react';
+import { RefreshCw, Globe, MessageSquare, Volume2, VolumeX } from 'lucide-react';
+import { URLScanResponse, MessageScanResponse, Verdict } from '../../types/scan';
 import { Button } from '../common';
+import { useTranslation } from '../../i18n/I18nContext';
+import {
+  isSpeechSynthesisSupported,
+  speakText,
+  stopSpeaking,
+} from '../../utils/speech';
 import { VerdictCard } from './VerdictCard';
 import { RiskScoreGauge } from './RiskScoreGauge';
 import { ThreatIntelTable } from './ThreatIntelTable';
@@ -23,9 +29,75 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
   messageReport,
   onClearReport,
 }) => {
+  const { t, language, speechLocale } = useTranslation();
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, [urlReport, messageReport]);
+
   if (!urlReport && !messageReport) {
     return <EmptyReportState />;
   }
+
+  const getAdviceKey = (verdict: Verdict): string => {
+    switch (verdict) {
+      case 'MALICIOUS':
+        return 'report.adviceMalicious';
+      case 'SUSPICIOUS':
+        return 'report.adviceSuspicious';
+      case 'NO_KNOWN_THREAT':
+        return 'report.adviceSafe';
+      default:
+        return 'report.adviceUnverified';
+    }
+  };
+
+  const handleToggleSpeech = async (verdict: Verdict, riskScore: number | null) => {
+    setTtsNotice(null);
+    if (isSpeaking) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      return;
+    }
+    if (!isSpeechSynthesisSupported()) {
+      setTtsNotice(t('report.ttsUnavailable'));
+      return;
+    }
+
+    const spokenText = t('report.spokenSummary', {
+      verdict: t(`verdict.${verdict}`),
+      score: riskScore ?? 0,
+      headline: t(`verdict.${verdict}_headline`),
+      advice: t(getAdviceKey(verdict)),
+    });
+
+    const result = await speakText({
+      text: spokenText,
+      locale: speechLocale,
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false),
+      onError: () => {
+        setIsSpeaking(false);
+        setTtsNotice(t('report.ttsUnavailable'));
+      },
+    });
+    if (!result.started && !result.hasMatchingVoice) {
+      setIsSpeaking(false);
+      setTtsNotice(
+        t('report.noVoiceForLang', {
+          lang: language === 'te' ? 'Telugu' : language === 'hi' ? 'Hindi' : 'English',
+        }),
+      );
+      return;
+    }
+    if (result.started) {
+      setIsSpeaking(true);
+    }
+  };
 
   // --- Render URL Report ---
   if (urlReport) {
@@ -37,7 +109,7 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
             <Globe className="w-5 h-5 text-brand shrink-0" />
             <div className="min-w-0">
               <h2 className="text-base font-bold text-content-primary tracking-tight">
-                Forensic Investigation Findings
+                {t('report.title')}
               </h2>
               <p className="text-xs text-content-muted font-mono truncate max-w-xl">
                 Target: {urlReport.canonical_url}
@@ -45,17 +117,37 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
             </div>
           </div>
 
-          {onClearReport && (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant="outline"
+              variant={isSpeaking ? 'danger' : 'primary'}
               size="sm"
-              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-              onClick={onClearReport}
+              leftIcon={isSpeaking ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              onClick={() => handleToggleSpeech(urlReport.verdict, urlReport.risk_score)}
             >
-              New Investigation
+              {isSpeaking ? t('report.stopSpeaking') : t('report.readAloud')}
             </Button>
-          )}
+
+            {onClearReport && (
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  stopSpeaking();
+                  setIsSpeaking(false);
+                  onClearReport();
+                }}
+              >
+                {t('report.newInvestigation')}
+              </Button>
+            )}
+          </div>
         </div>
+        {ttsNotice && (
+          <p role="status" className="text-xs text-status-warning">
+            {ttsNotice}
+          </p>
+        )}
 
         {/* 1. Authoritative Verdict Banner */}
         <VerdictCard
@@ -116,7 +208,7 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
             <MessageSquare className="w-5 h-5 text-brand shrink-0" />
             <div className="min-w-0">
               <h2 className="text-base font-bold text-content-primary tracking-tight">
-                Multilingual Scam Analysis Report
+                {t('report.msgTitle')}
               </h2>
               <p className="text-xs text-content-muted truncate max-w-xl">
                 Preview: &ldquo;{messageReport.message_preview}&rdquo;
@@ -124,17 +216,37 @@ export const ForensicReport: React.FC<ForensicReportProps> = ({
             </div>
           </div>
 
-          {onClearReport && (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant="outline"
+              variant={isSpeaking ? 'danger' : 'primary'}
               size="sm"
-              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-              onClick={onClearReport}
+              leftIcon={isSpeaking ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              onClick={() => handleToggleSpeech(messageReport.verdict, messageReport.risk_score)}
             >
-              New Investigation
+              {isSpeaking ? t('report.stopSpeaking') : t('report.readAloud')}
             </Button>
-          )}
+
+            {onClearReport && (
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  stopSpeaking();
+                  setIsSpeaking(false);
+                  onClearReport();
+                }}
+              >
+                {t('report.newInvestigation')}
+              </Button>
+            )}
+          </div>
         </div>
+        {ttsNotice && (
+          <p role="status" className="text-xs text-status-warning">
+            {ttsNotice}
+          </p>
+        )}
 
         {/* 1. Authoritative Verdict Banner */}
         <VerdictCard

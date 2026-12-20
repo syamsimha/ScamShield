@@ -84,15 +84,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const appMeta = session.user?.app_metadata || {};
         const userMeta = session.user?.user_metadata || {};
         const fallbackRole = String(appMeta.role || 'USER').toUpperCase();
+        const safeEmail = session.user?.email?.trim() || null;
         const fallbackName =
           (userMeta.full_name as string) ||
           (userMeta.name as string) ||
-          session.user?.email?.split('@')[0] ||
+          safeEmail?.split('@')[0] ||
           'Authenticated User';
         const fallbackUser: AuthMeResponse = {
           is_authenticated: true,
           user_id: session.user?.id ?? null,
-          email: session.user?.email ?? null,
+          email: safeEmail,
           full_name: fallbackName,
           role: fallbackRole,
           account_status: String(appMeta.account_status || 'ACTIVE').toUpperCase(),
@@ -129,8 +130,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         hashParams.get('error');
       if (oauthError) {
         const decoded = decodeURIComponent(oauthError.replace(/\+/g, ' '));
+        const errorReason = params.get('error_reason') || hashParams.get('error_reason');
         setAuthError(
-          decoded === 'access_denied'
+          decoded === 'access_denied' || errorReason === 'user_denied'
             ? 'Sign-in was cancelled or access was denied.'
             : decoded,
         );
@@ -177,7 +179,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (
             event === 'SIGNED_IN' &&
             typeof window !== 'undefined' &&
-            window.location.search.includes('code=')
+            (window.location.search.includes('code=') ||
+              window.location.hash.includes('access_token='))
           ) {
             window.history.replaceState(null, '', window.location.pathname);
           }

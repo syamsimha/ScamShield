@@ -3,12 +3,14 @@ import { ArrowRight, Cpu, Database, Network, RefreshCw, ServerOff } from 'lucide
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge } from '../components/common';
 import { fetchHealth, fetchMLHealth, getApiBaseUrl } from '../api/scanService';
 import { HealthResponse, MLHealthResponse, ScanServiceError } from '../types/scan';
+import { useTranslation } from '../i18n/I18nContext';
 
 export interface OverviewViewProps {
   onNavigateToScanner: () => void;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner }) => {
+  const { t } = useTranslation();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [mlHealth, setMlHealth] = useState<MLHealthResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -55,10 +57,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-content-primary tracking-tight">
-            System Overview & Threat Posture
+            {t('overview.title')}
           </h1>
           <p className="text-xs text-content-muted mt-1">
-            High-level operational status and core detection engine telemetry.
+            {t('overview.subtitle')}
           </p>
         </div>
 
@@ -69,7 +71,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
           leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
           onClick={loadHealth}
         >
-          Refresh Status
+          {t('overview.refreshStatus')}
         </Button>
       </div>
 
@@ -215,7 +217,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigateToScanner 
       {mlHealth && (
         <div className="space-y-3">
           <h2 className="text-xs font-mono font-medium text-content-muted uppercase tracking-wider">
-            Own Machine Learning Metrics &amp; Zero-Day API-Missed Catches
+            {t('overview.mlMetricsTitle')}
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {[
